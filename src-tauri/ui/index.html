@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Lumen</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #0b0b0d;
+        color: #e7e7ea;
+      }
+      main {
+        width: 440px;
+      }
+      h1 {
+        margin: 0 0 4px;
+        font-size: 20px;
+        font-weight: 600;
+      }
+      p.lede {
+        margin: 0 0 24px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: #9a9aa2;
+      }
+      ol {
+        display: grid;
+        gap: 14px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      button {
+        width: 100%;
+        padding: 12px 14px;
+        border: 1px solid #2a2a30;
+        border-radius: 8px;
+        background: #15151a;
+        color: #e7e7ea;
+        font-size: 14px;
+        text-align: left;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #1b1b22;
+      }
+      button span {
+        display: block;
+        margin-top: 2px;
+        font-size: 12px;
+        color: #77777f;
+      }
+      button.small {
+        padding: 7px 10px;
+        font-size: 12px;
+        text-align: center;
+        color: #b9b9c1;
+      }
+      .row {
+        display: flex;
+        gap: 8px;
+        margin-top: 8px;
+      }
+      #status {
+        margin: 8px 2px 0;
+        font-size: 12px;
+        color: #9a9aa2;
+      }
+      #status.ok {
+        color: #6ee7a8;
+      }
+      #status.no {
+        color: #f0b56a;
+      }
+      footer {
+        margin-top: 28px;
+        font-size: 11px;
+        color: #5d5d64;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Lumen</h1>
+      <p class="lede">
+        The native build, running on Rust. First it proves macOS can see a
+        window that lives on another desktop. Then it replaces the Electron
+        recorder.
+      </p>
+      <ol>
+        <li>
+          <button id="check" type="button">
+            Check Permission
+            <span>Says whether Screen Recording is granted.</span>
+          </button>
+          <p id="status">Checking…</p>
+          <div class="row">
+            <button id="settings" class="small" type="button">Open Settings</button>
+            <button id="relaunch" class="small" type="button">Relaunch</button>
+          </div>
+        </li>
+        <li>
+          <button type="button">
+            List Windows
+            <span>Every window on the Mac, on screen or not.</span>
+          </button>
+        </li>
+        <li>
+          <button type="button">
+            Capture Still
+            <span>Saves one PNG of the selected window.</span>
+          </button>
+        </li>
+        <li>
+          <button type="button">
+            Open PNG
+            <span>Shows the last capture.</span>
+          </button>
+        </li>
+      </ol>
+      <footer>List, Capture and Open arrive in the next two steps.</footer>
+    </main>
+    <script>
+      const invoke = window.__TAURI__.core.invoke
+      const status = document.getElementById('status')
+
+      async function refresh() {
+        const granted = await invoke('permission_granted')
+        status.textContent = granted ? 'Granted' : 'Not granted'
+        status.className = granted ? 'ok' : 'no'
+        return granted
+      }
+
+      document.getElementById('check').onclick = async () => {
+        status.textContent = 'Asking macOS…'
+        status.className = ''
+        const granted = await refresh()
+        if (!granted) {
+          await invoke('request_permission')
+          await refresh()
+        }
+      }
+
+      document.getElementById('settings').onclick = () =>
+        invoke('open_screen_recording_settings')
+
+      document.getElementById('relaunch').onclick = () => invoke('relaunch')
+
+      refresh()
+    </script>
+  </body>
+</html>
