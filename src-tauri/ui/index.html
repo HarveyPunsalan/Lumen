@@ -128,6 +128,21 @@
       td.off {
         color: #f0b56a;
       }
+      tbody tr {
+        cursor: pointer;
+      }
+      tbody tr:hover {
+        background: #1b1b22;
+      }
+      tbody tr.selected {
+        background: #262631;
+      }
+      #note {
+        margin: 14px 2px 0;
+        font-size: 12px;
+        color: #9a9aa2;
+        word-break: break-all;
+      }
     </style>
   </head>
   <body>
@@ -157,20 +172,21 @@
           </button>
         </li>
         <li>
-          <button type="button">
+          <button id="capture" type="button">
             Capture Still
-            <span>Saves one PNG of the selected window.</span>
+            <span>Saves one PNG of the window picked below.</span>
           </button>
         </li>
         <li>
-          <button type="button">
+          <button id="open" type="button">
             Open PNG
-            <span>Shows the last capture.</span>
+            <span>Shows the last capture in Preview.</span>
           </button>
         </li>
       </ol>
       <div id="results" hidden></div>
-      <footer>Capture and Open arrive in the next step.</footer>
+      <p id="note"></p>
+      <footer>Proves macOS can capture a window that lives on another desktop.</footer>
     </main>
     <script>
       const invoke = window.__TAURI__.core.invoke
@@ -200,6 +216,8 @@
 
       const results = document.getElementById('results')
       const listButton = document.getElementById('list')
+      const note = document.getElementById('note')
+      let selectedId = null
 
       listButton.onclick = async () => {
         results.hidden = false
@@ -233,6 +251,7 @@
           head.append(cell)
         }
         const body = table.createTBody()
+        let keptSelection = false
         for (const window of windows) {
           const row = body.insertRow()
           row.insertCell().textContent = window.app || 'Unknown'
@@ -241,9 +260,44 @@
           const screen = row.insertCell()
           screen.textContent = window.onScreen ? 'on' : 'off'
           if (!window.onScreen) screen.className = 'off'
+
+          if (window.id === selectedId) {
+            row.className = 'selected'
+            keptSelection = true
+          }
+          row.onclick = () => {
+            for (const other of body.rows) other.classList.remove('selected')
+            row.classList.add('selected')
+            selectedId = window.id
+            note.textContent = `Picked ${window.app || 'Unknown'}: ${window.title}`
+          }
         }
+        if (!keptSelection) selectedId = null
+
         box.append(table)
         results.append(box)
+      }
+
+      document.getElementById('capture').onclick = async () => {
+        if (selectedId === null) {
+          note.textContent = 'Pick a window in the list first.'
+          return
+        }
+        note.textContent = 'Capturing…'
+        try {
+          const path = await invoke('capture_window', { windowId: selectedId })
+          note.textContent = `Saved ${path}`
+        } catch (error) {
+          note.textContent = String(error)
+        }
+      }
+
+      document.getElementById('open').onclick = async () => {
+        try {
+          await invoke('open_capture')
+        } catch (error) {
+          note.textContent = String(error)
+        }
       }
 
       refresh()
