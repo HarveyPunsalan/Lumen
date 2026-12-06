@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Lumen records only the screen you choose.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Lumen shows your camera in the Frame when you turn it on.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Lumen records your voice when Narration is on.</string>
+</dict>
+</plist>

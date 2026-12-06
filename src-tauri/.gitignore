@@ -1,0 +1,6 @@
+# Rust build output
+/target/
+/gen/
+
+# Ad-hoc development bundle
+/Lumen.app/
