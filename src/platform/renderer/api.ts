@@ -25,6 +25,7 @@ export interface LumenApi {
   // permissions
   getPermissions(): Promise<PermissionReport>
   requestScreenPermission(): Promise<boolean>
+  quit(): Promise<void>
 
   // capture
   listSources(): Promise<Source[]>

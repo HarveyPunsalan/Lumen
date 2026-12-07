@@ -494,12 +494,9 @@ fn media_status(media_type: &str) -> String {
 }
 
 fn screen_status() -> String {
+    // Preflight only. Enumerating here would make macOS show its Screen
+    // Recording prompt on every launch, before the user asked for anything.
     if unsafe { CGPreflightScreenCaptureAccess() } {
-        return "granted".to_string();
-    }
-    // Preflight can be stale on a newly signed build. A real enumeration is
-    // the source of truth, and it is what capture will need anyway.
-    if SCShareableContent::get().is_ok() {
         "granted".to_string()
     } else {
         "denied".to_string()
@@ -520,6 +517,11 @@ async fn get_permissions() -> PermissionReport {
 #[tauri::command]
 async fn request_screen_permission() -> bool {
     unsafe { CGRequestScreenCaptureAccess() }
+}
+
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
 }
 
 fn open_settings(url: &str) -> Result<(), String> {
@@ -1238,6 +1240,7 @@ fn run() {
         .invoke_handler(tauri::generate_handler![
             get_permissions,
             request_screen_permission,
+            quit_app,
             open_screen_recording_settings,
             open_microphone_settings,
             open_camera_settings,

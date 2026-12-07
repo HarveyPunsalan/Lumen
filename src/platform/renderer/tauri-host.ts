@@ -33,6 +33,7 @@ const host = requireTauri()
 const api: LumenApi = {
   getPermissions: () => host.core.invoke('get_permissions'),
   requestScreenPermission: () => host.core.invoke('request_screen_permission'),
+  quit: () => host.core.invoke('quit_app'),
 
   listSources: () => host.core.invoke('list_sources'),
   refreshScreens: () => host.core.invoke('refresh_screens'),
