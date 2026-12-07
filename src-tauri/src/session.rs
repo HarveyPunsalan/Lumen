@@ -13,8 +13,7 @@ use screencapturekit::screenshot_manager::SCScreenshotManager;
 use tauri::{Emitter, Manager, State};
 
 use crate::capture::image::image_data_url;
-use crate::capture::sources::{find_display, find_window, shareable_content};
-use crate::capture::target::read_region;
+use crate::capture::target::resolve;
 use crate::export::finish_media;
 use crate::model::{FrameSettings, Region, SegmentMeta, SessionMeta, SessionStarted};
 use crate::permissions::{set_window_sharing, SharingGuard};
@@ -48,59 +47,9 @@ pub(crate) async fn begin_session(
         })
         .ok_or_else(|| "Pick something to record first.".to_string())?;
 
-    let content = shareable_content()?;
-    let (kind, id_text) = selected
-        .id
-        .split_once(':')
-        .ok_or_else(|| "That Source is not recognised.".to_string())?;
-    let id: u32 = id_text
-        .parse()
-        .map_err(|_| "That Source is not recognised.".to_string())?;
-
-    let filter;
-    let base_width_points;
-    let base_height_points;
-    let scale;
-
-    if kind == "display" {
-        let display = find_display(&content, id).ok_or("That Display is gone.")?;
-        filter = SCContentFilter::create()
-            .with_display(&display)
-            .build()
-            .map_err(|error| format!("Could not target that Display: {error}"))?;
-        base_width_points = display.frame().size.width;
-        base_height_points = display.frame().size.height;
-        scale = f64::from(filter.point_pixel_scale()).max(1.0);
-    } else if kind == "window" {
-        let window = find_window(&content, id, &selected.name).ok_or("That Window is gone.")?;
-        filter = SCContentFilter::create()
-            .with_window(&window)
-            .build()
-            .map_err(|error| format!("Could not target that Window: {error}"))?;
-        base_width_points = window.frame().size.width;
-        base_height_points = window.frame().size.height;
-        scale = f64::from(filter.point_pixel_scale()).max(1.0);
-    } else {
-        return Err("That Source is not recognised.".to_string());
-    }
-
-    let region = read_region(region);
-    let (source_width, source_height, source_rect) = match region {
-        Some(region) => (
-            base_width_points * region.width,
-            base_height_points * region.height,
-            Some(CGRect::new(
-                base_width_points * region.x,
-                base_height_points * region.y,
-                base_width_points * region.width,
-                base_height_points * region.height,
-            )),
-        ),
-        None => (base_width_points, base_height_points, None),
-    };
-
-    let record_width = even(source_width * scale);
-    let record_height = even(source_height * scale);
+    let target = resolve(&selected.id, &selected.name, region)?;
+    let record_width = target.record_width;
+    let record_height = target.record_height;
     // Video only. System audio was deliberately cut, and SCRecordingOutput
     // cannot carry a microphone, so narration is recorded beside this file.
     let mut config = SCStreamConfiguration::new()
@@ -110,7 +59,7 @@ pub(crate) async fn begin_session(
         .with_shows_cursor(true)
         .with_queue_depth(6)
         .with_captures_audio(false);
-    if let Some(rect) = source_rect {
+    if let Some(rect) = target.source_rect {
         config = config.with_source_rect(rect);
     }
 
@@ -132,10 +81,10 @@ pub(crate) async fn begin_session(
     let mut preview_config = SCStreamConfiguration::new()
         .with_width(even(preview_width))
         .with_height(even(preview_height));
-    if let Some(rect) = source_rect {
+    if let Some(rect) = target.source_rect {
         preview_config = preview_config.with_source_rect(rect);
     }
-    let preview = SCScreenshotManager::capture_image(&filter, &preview_config)
+    let preview = SCScreenshotManager::capture_image(&target.filter, &preview_config)
         .ok()
         .and_then(|image| image_data_url(&image).ok())
         .unwrap_or_default();
@@ -157,7 +106,7 @@ pub(crate) async fn begin_session(
     let recording = SCRecordingOutput::new(&recording_config)
         .ok_or_else(|| "macOS refused to create the recording output.".to_string())?;
 
-    let stream = SCStream::new(&filter, &config)
+    let stream = SCStream::new(&target.filter, &config)
         .map_err(|error| format!("Could not start the capture stream: {error}"))?;
     stream
         .add_recording_output(&recording)
