@@ -51,15 +51,30 @@ export function App() {
           macOS will not let Lumen capture anything without it. Enable Screen Recording for
           Lumen, then restart the app.
         </p>
-        <button
-          onClick={() => {
-            void window.lumen.openScreenRecordingSettings()
-            readPermissions()
-          }}
-          className="mt-4 rounded-md bg-neutral-100 px-3 py-1.5 text-sm font-medium text-neutral-900"
-        >
-          Open System Settings
-        </button>
+        <div className="mt-4 flex gap-2">
+          <button
+            onClick={() => {
+              // The first call puts Lumen in the Screen Recording list and
+              // shows the macOS prompt; later calls only report the state.
+              void window.lumen.requestScreenPermission().then((granted) => {
+                readPermissions()
+                if (!granted) void window.lumen.openScreenRecordingSettings()
+              })
+            }}
+            className="rounded-md bg-neutral-100 px-3 py-1.5 text-sm font-medium text-neutral-900"
+          >
+            Allow Screen Recording
+          </button>
+          <button
+            onClick={() => {
+              void window.lumen.openScreenRecordingSettings()
+              readPermissions()
+            }}
+            className="rounded-md px-3 py-1.5 text-sm text-neutral-400 hover:text-neutral-200"
+          >
+            Open System Settings
+          </button>
+        </div>
       </div>
     )
   }

@@ -36,7 +36,6 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), cspForMode()],
   resolve: {
     alias: {
-      '@lumen/kernel': fileURLToPath(new URL('./src/kernel', import.meta.url)),
       '@lumen/modules': fileURLToPath(new URL('./src/modules', import.meta.url)),
     },
   },

@@ -4,19 +4,16 @@
   "description": "A screen recorder that captures only what you choose to show",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
-  "main": "dist-electron/platform/main/main.js",
   "scripts": {
-    "dev": "npm run build:main && npm run build:preload && concurrently -k -n vite,electron -c cyan,magenta \"vite\" \"npm run dev:electron\"",
-    "dev:electron": "wait-on tcp:5173 && electron .",
+    "dev": "npm run tauri:dev",
     "dev:renderer": "vite",
-    "build": "npm run typecheck && npm run build:main && npm run build:preload && vite build",
-    "build:main": "tsc -p tsconfig.main.json",
-    "build:preload": "tsc -p tsconfig.preload.json",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.main.json && tsc --noEmit -p tsconfig.preload.json",
-    "package": "npm run build && electron-builder",
-    "package:mac": "npm run build && electron-builder --mac",
-    "package:win": "npm run build && electron-builder --win",
-    "tauri:dev": "tauri dev",
+    "build:renderer": "vite build",
+    "build": "npm run typecheck && npm run build:renderer",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "package": "tauri build",
+    "package:mac": "tauri build",
+    "package:win": "tauri build",
+    "tauri:dev": "tauri build --debug --bundles app && open src-tauri/target/debug/bundle/macos/Lumen.app",
     "tauri:build": "tauri build",
     "audit": "npm audit --omit=dev"
   },
@@ -32,12 +29,8 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
-    "concurrently": "^9.2.1",
-    "electron": "^44.7.0",
-    "electron-builder": "^26.15.3",
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2",
-    "vite": "^8.3.4",
-    "wait-on": "^9.0.1"
+    "vite": "^8.3.4"
   }
 }
