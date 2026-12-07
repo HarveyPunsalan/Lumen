@@ -72,16 +72,6 @@ pub(crate) struct PermissionReport {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct SegmentMeta {
-    pub(crate) index: u32,
-    pub(crate) file_name: String,
-    pub(crate) source_id: String,
-    pub(crate) source_name: String,
-    pub(crate) started_at: u64,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct SessionMeta {
     pub(crate) id: String,
     pub(crate) folder: String,
@@ -90,5 +80,4 @@ pub(crate) struct SessionMeta {
     pub(crate) source_id: String,
     pub(crate) source_name: String,
     pub(crate) frame: FrameSettings,
-    pub(crate) segments: Vec<SegmentMeta>,
 }

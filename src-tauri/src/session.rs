@@ -15,7 +15,7 @@ use tauri::{Emitter, Manager, State};
 use crate::capture::image::image_data_url;
 use crate::capture::target::resolve;
 use crate::export::finish_media;
-use crate::model::{FrameSettings, Region, SegmentMeta, SessionMeta, SessionStarted};
+use crate::model::{FrameSettings, Region, SessionMeta, SessionStarted};
 use crate::permissions::{set_window_sharing, SharingGuard};
 use crate::state::{lock, AppState, CameraClip, MicrophoneClip, NativeSession, SelectedSource};
 use crate::util::{base64_decode, even, now_millis};
@@ -225,13 +225,6 @@ pub(crate) fn write_meta(session: &NativeSession, duration_seconds: u64) {
         source_id: session.source_id.clone(),
         source_name: session.source_name.clone(),
         frame: session.frame.clone(),
-        segments: vec![SegmentMeta {
-            index: 1,
-            file_name: "recording.mp4".to_string(),
-            source_id: session.source_id.clone(),
-            source_name: session.source_name.clone(),
-            started_at: session.started_at,
-        }],
     };
     if let Ok(text) = serde_json::to_string_pretty(&meta) {
         let _ = fs::write(session.folder.join("meta.json"), text);
