@@ -269,9 +269,10 @@ fn shareable_content() -> Result<SCShareableContent, String> {
 }
 
 /// Menus, the Dock, the window server, and our own window are not things a
-/// person means to record. Only normal application windows at layer zero.
+/// person means to record. Only normal application windows at layer zero,
+/// whether they are on this Space, another Space, or minimized.
 fn is_recordable_window(window: &SCWindow) -> bool {
-    if !window.is_on_screen() || window.window_layer() != 0 {
+    if window.window_layer() != 0 {
         return false;
     }
     let title = window.title().unwrap_or_default();
