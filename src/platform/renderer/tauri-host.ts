@@ -45,6 +45,25 @@ const api: LumenApi = {
   selectSource: (sourceId, sourceName) =>
     host.core.invoke('select_source', { sourceId, sourceName }),
   clearSource: () => host.core.invoke('clear_source'),
+  beginPreview: (sourceId, sourceName, region) =>
+    host.core.invoke('begin_preview', { sourceId, sourceName, region }),
+  endPreview: () => host.core.invoke('end_preview'),
+  onPreviewFrame: (handler) => {
+    let stop: (() => void) | null = null
+    let cancelled = false
+    void host.event
+      .listen<{ id: string; image: string }>('preview:frame', (event) => {
+        handler(event.payload)
+      })
+      .then((unlisten) => {
+        if (cancelled) unlisten()
+        else stop = unlisten
+      })
+    return () => {
+      cancelled = true
+      stop?.()
+    }
+  },
 
   beginSession: (frame, region) =>
     host.core.invoke('begin_session', { frame, region }),

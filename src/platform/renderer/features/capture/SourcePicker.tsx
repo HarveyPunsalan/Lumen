@@ -155,6 +155,9 @@ export function SourcePicker({
   const [region, setRegion] = useState<Region | null>(null)
   /** A still of the exact capture, taken when the Session starts. */
   const [preview, setPreview] = useState('')
+  /** The latest frame of the small live stream, for the card just clicked. */
+  const [liveFrame, setLiveFrame] = useState<{ id: string; image: string } | null>(null)
+  const liveTarget = useRef<string | null>(null)
   /** The camera picture for the Frame preview. Null when Frame is off. */
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null)
   const cameraRecorder = useRef<CameraRecorder | null>(null)
@@ -249,6 +252,24 @@ export function SourcePicker({
     }
   }, [mode, status])
 
+  // One small stream follows the click. Frames from a stream that was just
+  // stopped are ignored, so the picture cannot jump back to the old card.
+  useEffect(() => {
+    return window.lumen.onPreviewFrame((frame) => {
+      if (frame.id !== liveTarget.current) return
+      setLiveFrame(frame)
+    })
+  }, [])
+
+  // Leaving the Record screen must not leave a capture running.
+  useEffect(
+    () => () => {
+      liveTarget.current = null
+      void window.lumen.endPreview().catch(() => {})
+    },
+    [],
+  )
+
   // Derived, not stored: the picker only needs the two kinds separately.
   const screens = sources.filter((source) => source.kind === 'screen')
   const windows = sources.filter((source) => source.kind === 'window')
@@ -285,8 +306,21 @@ export function SourcePicker({
     })()
   }, [windows])
 
+  // The clicked card gets the one live stream. If it cannot start, the still
+  // stays and the recorder is unaffected.
+  function watch(source: Source, nextRegion: Region | null) {
+    liveTarget.current = source.id
+    setLiveFrame(null)
+    void window.lumen
+      .beginPreview(source.id, source.name, nextRegion)
+      .catch(() => {})
+  }
+
   async function chooseMode(next: CaptureMode) {
     setError(null)
+    liveTarget.current = null
+    setLiveFrame(null)
+    void window.lumen.endPreview().catch(() => {})
     if (next === 'region') {
       const request = regionRequest.current + 1
       regionRequest.current = request
@@ -427,8 +461,8 @@ export function SourcePicker({
     // this has to be set before the await below, not after it resolves.
     setStopping(true)
 
-    // The Segments become one MP4 here. The user waits for it rather than
-    // hunting for a Webm most players refuse to open.
+    // The native file is finalized here, and the Frame and narration are
+    // joined into it. The user waits rather than hunting for the pieces.
     try {
       setExporting(true)
       onExportingChange(true)
@@ -485,6 +519,10 @@ export function SourcePicker({
       setError(message(cause))
       setStatus('error')
     } finally {
+      // The backend stops the stream with the Session. This also covers a
+      // failure before that point, so nothing keeps capturing.
+      liveTarget.current = null
+      void window.lumen.endPreview().catch(() => {})
       setExporting(false)
       onExportingChange(false)
     }
@@ -519,6 +557,7 @@ export function SourcePicker({
           // Mode stays selected-window: the Target is the Window, not a Display.
           setRegion(pickedRegion)
           setStatus('idle')
+          watch(picked, pickedRegion)
         }}
       />
     )
@@ -526,11 +565,12 @@ export function SourcePicker({
 
   if (status === 'recording' && picked !== null) {
     const target = region === null ? undefined : region
+    const live = liveFrame?.id === picked.id ? liveFrame.image : ''
     return (
       <RecordingControls
         source={picked}
         region={target ?? null}
-        preview={preview}
+        preview={live === '' ? preview : live}
         cameraStream={cameraStream}
         frame={frame}
         folder={folder}
@@ -589,39 +629,46 @@ export function SourcePicker({
             </p>
           ) : (
             <ul className="mt-3 grid grid-cols-3 gap-2 md:grid-cols-4 lg:grid-cols-5">
-              {windows.map((source) => (
-                <li key={source.id}>
-                  <button
-                    onClick={() => {
-                      setPicked(source)
-                      // The old box was drawn on another Window's photo.
-                      setRegion(null)
-                    }}
-                    className={`w-full overflow-hidden rounded-md border ${
-                      picked?.id === source.id
-                        ? 'border-neutral-100'
-                        : 'border-neutral-800 hover:border-neutral-600'
-                    }`}
-                  >
-                    <span className="flex aspect-video items-center justify-center bg-black">
-                      {source.thumbnail === '' ? (
-                        <span className="text-lg text-neutral-600">
-                          {source.name.slice(0, 1).toUpperCase()}
-                        </span>
-                      ) : (
-                        <img
-                          src={source.thumbnail}
-                          alt=""
-                          className="max-h-full max-w-full object-contain"
-                        />
-                      )}
-                    </span>
-                    <span className="block truncate px-2 py-1.5 text-left text-xs text-neutral-300">
-                      {source.name}
-                    </span>
-                  </button>
-                </li>
-              ))}
+              {windows.map((source) => {
+                const live = liveFrame?.id === source.id ? liveFrame.image : ''
+                // The still is a photo. Once clicked, the card plays the small
+                // stream, so a window macOS could not photograph still shows.
+                const picture = live === '' ? source.thumbnail : live
+                return (
+                  <li key={source.id}>
+                    <button
+                      onClick={() => {
+                        setPicked(source)
+                        // The old box was drawn on another Window's photo.
+                        setRegion(null)
+                        watch(source, null)
+                      }}
+                      className={`w-full overflow-hidden rounded-md border ${
+                        picked?.id === source.id
+                          ? 'border-neutral-100'
+                          : 'border-neutral-800 hover:border-neutral-600'
+                      }`}
+                    >
+                      <span className="flex aspect-video items-center justify-center bg-black">
+                        {picture === '' ? (
+                          <span className="text-lg text-neutral-600">
+                            {source.name.slice(0, 1).toUpperCase()}
+                          </span>
+                        ) : (
+                          <img
+                            src={picture}
+                            alt=""
+                            className="max-h-full max-w-full object-contain"
+                          />
+                        )}
+                      </span>
+                      <span className="block truncate px-2 py-1.5 text-left text-xs text-neutral-300">
+                        {source.name}
+                      </span>
+                    </button>
+                  </li>
+                )
+              })}
             </ul>
           )}
         </div>

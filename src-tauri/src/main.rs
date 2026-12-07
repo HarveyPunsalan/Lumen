@@ -157,10 +157,40 @@ struct MicrophoneClip {
     path: PathBuf,
 }
 
+/// One small stream that feeds the live picture in the picker. It is separate
+/// from the recorder, so a preview failure can never touch the MP4.
+struct PreviewStream {
+    stream: SCStream,
+}
+
+struct PreviewHandler {
+    app: tauri::AppHandle,
+    source_id: String,
+}
+
+impl SCStreamOutputTrait for PreviewHandler {
+    fn did_output_sample_buffer(&self, sample: CMSampleBuffer, of_type: SCStreamOutputType) {
+        if of_type != SCStreamOutputType::Screen {
+            return;
+        }
+        let Ok(image) = sample.cg_image() else {
+            return;
+        };
+        let Ok(frame) = image_data_url(&image) else {
+            return;
+        };
+        let _ = self.app.emit(
+            "preview:frame",
+            serde_json::json!({ "id": self.source_id, "image": frame }),
+        );
+    }
+}
+
 struct AppState {
     library_root: PathBuf,
     selected: Mutex<Option<SelectedSource>>,
     session: Mutex<Option<NativeSession>>,
+    preview: Mutex<Option<PreviewStream>>,
     camera: Mutex<Option<CameraClip>>,
     microphone: Mutex<Option<MicrophoneClip>>,
 }
@@ -250,14 +280,35 @@ fn image_data_url(image: &screencapturekit::CGImage) -> Result<String, String> {
     Ok(format!("data:image/jpeg;base64,{}", base64(&bytes)))
 }
 
+/// macOS returns a solid black image for a window it cannot photograph, such as
+/// one fullscreen on another Space. Treat that as "no still" so the picker shows
+/// the app name instead of a broken black tile.
+fn image_is_blank(image: &screencapturekit::CGImage) -> bool {
+    let Ok(data) = image.rgba_data() else {
+        return false;
+    };
+    // Sampling every 97th pixel is enough to tell a real dark window from the
+    // solid black macOS returns for a window it could not see.
+    let mut seen = 0;
+    for pixel in data.chunks_exact(4 * 97) {
+        seen += 1;
+        if pixel[0] > 12 || pixel[1] > 12 || pixel[2] > 12 {
+            return false;
+        }
+    }
+    seen > 0
+}
+
 fn even(value: f64) -> u32 {
     let rounded = value.round().max(2.0) as u32;
     rounded - (rounded % 2)
 }
 
 fn shareable_content() -> Result<SCShareableContent, String> {
+    // Every window, including other Spaces and fullscreen apps. Asking for
+    // on-screen only hid exactly the apps the user was trying to pick.
     SCShareableContent::create()
-        .with_on_screen_windows_only(true)
+        .with_on_screen_windows_only(false)
         .with_exclude_desktop_windows(true)
         .get()
         .map_err(|error| {
@@ -440,6 +491,9 @@ fn thumbnail_for(source_id: &str) -> Result<String, String> {
         .with_height(height);
     let image = SCScreenshotManager::capture_image(&filter, &config)
         .map_err(|error| format!("macOS refused the capture: {error}"))?;
+    if image_is_blank(&image) {
+        return Ok(String::new());
+    }
     image_data_url(&image)
 }
 
@@ -608,6 +662,117 @@ fn read_region(region: Option<Region>) -> Option<Region> {
         width,
         height,
     })
+}
+
+/// Starts the small live stream for the Source the user picked. One stream at a
+/// time: a new pick stops the old one. The recorder is not involved, so a
+/// preview failure can never touch the MP4.
+#[tauri::command]
+async fn begin_preview(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    source_id: String,
+    source_name: String,
+    region: Option<Region>,
+) -> Result<(), String> {
+    let mut preview = lock(&state.preview, "preview")?;
+    if let Some(previous) = preview.take() {
+        let _ = previous.stream.stop_capture();
+    }
+
+    let content = shareable_content()?;
+    let (kind, id_text) = source_id
+        .split_once(':')
+        .ok_or_else(|| "That Source is not recognised.".to_string())?;
+    let id: u32 = id_text
+        .parse()
+        .map_err(|_| "That Source is not recognised.".to_string())?;
+
+    let filter;
+    let base_width_points;
+    let base_height_points;
+    let scale;
+
+    if kind == "display" {
+        let display = find_display(&content, id).ok_or("That Display is gone.")?;
+        filter = SCContentFilter::create()
+            .with_display(&display)
+            .build()
+            .map_err(|error| format!("Could not target that Display: {error}"))?;
+        base_width_points = display.frame().size.width;
+        base_height_points = display.frame().size.height;
+        scale = f64::from(filter.point_pixel_scale()).max(1.0);
+    } else if kind == "window" {
+        let window = find_window(&content, id, &source_name).ok_or("That Window is gone.")?;
+        filter = SCContentFilter::create()
+            .with_window(&window)
+            .build()
+            .map_err(|error| format!("Could not target that Window: {error}"))?;
+        base_width_points = window.frame().size.width;
+        base_height_points = window.frame().size.height;
+        scale = f64::from(filter.point_pixel_scale()).max(1.0);
+    } else {
+        return Err("That Source is not recognised.".to_string());
+    }
+
+    let region = read_region(region);
+    let (source_width, source_height, source_rect) = match region {
+        Some(region) => (
+            base_width_points * region.width,
+            base_height_points * region.height,
+            Some(CGRect::new(
+                base_width_points * region.x,
+                base_height_points * region.y,
+                base_width_points * region.width,
+                base_height_points * region.height,
+            )),
+        ),
+        None => (base_width_points, base_height_points, None),
+    };
+
+    let record_width = even(source_width * scale);
+    let record_height = even(source_height * scale);
+    let preview_width = 960.0_f64.min(f64::from(record_width));
+    let preview_height = (preview_width * f64::from(record_height)
+        / f64::from(record_width).max(1.0))
+    .max(2.0);
+
+    let mut config = SCStreamConfiguration::new()
+        .with_width(even(preview_width))
+        .with_height(even(preview_height))
+        .with_fps(10)
+        .with_shows_cursor(true)
+        .with_queue_depth(3)
+        .with_captures_audio(false);
+    if let Some(rect) = source_rect {
+        config = config.with_source_rect(rect);
+    }
+
+    let mut stream = SCStream::new(&filter, &config)
+        .map_err(|error| format!("Could not start the preview: {error}"))?;
+    stream
+        .add_output_handler(
+            PreviewHandler {
+                app,
+                source_id: source_id.clone(),
+            },
+            SCStreamOutputType::Screen,
+        )
+        .map_err(|error| format!("Could not watch the preview: {error}"))?;
+    stream
+        .start_capture()
+        .map_err(|error| format!("Could not start the preview: {error}"))?;
+
+    *preview = Some(PreviewStream { stream });
+    Ok(())
+}
+
+#[tauri::command]
+fn end_preview(state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(preview) = lock(&state.preview, "preview")?.take() {
+        let _ = preview.stream.stop_capture();
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1076,6 +1241,9 @@ async fn finish_session(
     let session = lock(&state.session, "recording")?
         .take()
         .ok_or_else(|| "No recording is in progress.".to_string())?;
+    if let Some(preview) = lock(&state.preview, "preview")?.take() {
+        let _ = preview.stream.stop_capture();
+    }
     let camera = lock(&state.camera, "camera")?.take();
     let microphone = lock(&state.microphone, "microphone")?.take();
 
@@ -1096,6 +1264,9 @@ async fn finish_session(
 /// A Session that failed before its first frame is thrown away, not saved.
 #[tauri::command]
 async fn cancel_session(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(preview) = lock(&state.preview, "preview")?.take() {
+        let _ = preview.stream.stop_capture();
+    }
     if let Some(session) = lock(&state.session, "recording")?.take() {
         let _ = session.stream.remove_recording_output(&session.recording);
         let _ = session.stream.stop_capture();
@@ -1210,6 +1381,7 @@ fn run() {
                 library_root,
                 selected: Mutex::new(None),
                 session: Mutex::new(None),
+                preview: Mutex::new(None),
                 camera: Mutex::new(None),
                 microphone: Mutex::new(None),
             });
@@ -1224,6 +1396,11 @@ fn run() {
                             Ok(mut guard) => guard.take(),
                             Err(_) => None,
                         };
+                        if let Some(preview) =
+                            state.preview.lock().ok().and_then(|mut guard| guard.take())
+                        {
+                            let _ = preview.stream.stop_capture();
+                        }
                         let camera = state.camera.lock().ok().and_then(|mut guard| guard.take());
                         let microphone = state
                             .microphone
@@ -1250,6 +1427,8 @@ fn run() {
             capture_thumbnail,
             select_source,
             clear_source,
+            begin_preview,
+            end_preview,
             begin_session,
             begin_camera,
             write_camera_chunk,

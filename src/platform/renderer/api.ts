@@ -36,6 +36,14 @@ export interface LumenApi {
   openCameraSettings(): Promise<void>
   selectSource(sourceId: string, sourceName: string): Promise<void>
   clearSource(): Promise<void>
+  /** A small live stream for the card the user clicked, not for the recorder. */
+  beginPreview(
+    sourceId: string,
+    sourceName: string,
+    region: Region | null,
+  ): Promise<void>
+  endPreview(): Promise<void>
+  onPreviewFrame(handler: (frame: { id: string; image: string }) => void): () => void
 
   // session
   beginSession(frame: FrameSettings, region: Region | null): Promise<SessionStarted>
