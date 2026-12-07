@@ -13,7 +13,10 @@
     "package": "tauri build",
     "package:mac": "tauri build",
     "package:win": "tauri build",
-    "tauri:dev": "tauri build --debug --bundles app && open src-tauri/target/debug/bundle/macos/Lumen.app",
+    "app": "open src-tauri/target/debug/bundle/macos/Lumen.app",
+    "build:app": "tauri build --debug --bundles app && codesign --force --sign - --requirements '=designated => identifier \"cloud.lumen.app\"' src-tauri/target/debug/bundle/macos/Lumen.app",
+    "dev": "npm run build:app && npm run app",
+    "tauri:dev": "npm run dev",
     "tauri:build": "tauri build",
     "audit": "npm audit --omit=dev"
   },
