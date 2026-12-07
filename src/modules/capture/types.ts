@@ -1,12 +1,12 @@
 /**
  * Capture vocabulary. See CONTEXT.md.
  *
- * A Source is something Electron can capture. A Target is the Source currently
+ * A Source is something Lumen can capture. A Target is the Source currently
  * being captured. Isolate and Region are the two ways of narrowing what ends
  * up in the Recording.
  */
 
-/** What Electron returned: a monitor or a single application window. */
+/** A monitor or a single application window. */
 export type SourceKind = 'screen' | 'window'
 
 export interface Source {

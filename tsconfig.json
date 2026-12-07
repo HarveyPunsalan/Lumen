@@ -17,10 +17,9 @@
     "noEmit": true,
 
     "paths": {
-      "@lumen/kernel/*": ["./src/kernel/*"],
       "@lumen/modules/*": ["./src/modules/*"],
       "@lumen/platform/*": ["./src/platform/*"]
     }
   },
-  "include": ["src/platform/renderer", "src/modules", "src/kernel"]
+  "include": ["src/platform/renderer", "src/modules"]
 }

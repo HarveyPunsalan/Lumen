@@ -447,8 +447,8 @@ export function RegionSelector({
     if (region === null || box === undefined || box === null) return
     if (region.width < 8 || region.height < 8) return
 
-    // Fractions, not pixels: the captured frame is what the compositor measures,
-    // and it knows its own size. See compositor.ts.
+    // Fractions, not pixels: the recorder measures the capture in points and
+    // applies this as a crop of whatever the Source currently is.
     onConfirm({
       x: region.x / box.width,
       y: region.y / box.height,

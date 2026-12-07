@@ -19,6 +19,11 @@ export function App() {
   // Owned here, not in SourcePicker. Switching screens must not hide a Save.
   const [exporting, setExporting] = useState(false)
   const [exportProgress, setExportProgress] = useState(0)
+  const [asking, setAsking] = useState(false)
+  // Asking macOS twice reopens its prompt even when the toggle is already on.
+  const [askedScreen, setAskedScreen] = useState(
+    () => localStorage.getItem('lumen.screenPermissionAsked') === 'true',
+  )
 
   const readPermissions = useCallback(() => {
     void window.lumen.getPermissions().then(setPermissions)
@@ -36,7 +41,7 @@ export function App() {
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [readPermissions])
-  // The preload returns its unsubscribe, so the listener goes with the screen.
+  // The host returns its unsubscribe, so the listener goes with the screen.
   useEffect(() => window.lumen.onExportProgress(setExportProgress), [])
 
   if (permissions === null) {
@@ -48,18 +53,63 @@ export function App() {
       <div className="p-8">
         <h1 className="text-lg font-medium">Screen recording access is required</h1>
         <p className="mt-2 max-w-prose text-neutral-400">
-          macOS will not let Lumen capture anything without it. Enable Screen Recording for
-          Lumen, then restart the app.
+          {askedScreen
+            ? 'Lumen is already in the Screen Recording list. Turn it on. If it is already on, turn it off and back on.'
+            : 'macOS will not let Lumen capture anything without it. Add Lumen to the Screen Recording list and turn it on.'}
         </p>
-        <button
-          onClick={() => {
-            void window.lumen.openScreenRecordingSettings()
-            readPermissions()
-          }}
-          className="mt-4 rounded-md bg-neutral-100 px-3 py-1.5 text-sm font-medium text-neutral-900"
-        >
-          Open System Settings
-        </button>
+        <p className="mt-3 max-w-prose text-sm text-neutral-500">
+          Then quit Lumen and open it again. macOS applies the change only after a
+          restart.
+        </p>
+        <div className="mt-4 flex gap-2">
+          {!askedScreen && (
+            <button
+              disabled={asking}
+              onClick={() => {
+                // One request adds Lumen to the list. Never call it again: on a
+                // stale grant it reopens the macOS prompt even though the
+                // toggle is already on.
+                setAsking(true)
+                localStorage.setItem('lumen.screenPermissionAsked', 'true')
+                void window.lumen
+                  .requestScreenPermission()
+                  .then(() => {
+                    setAskedScreen(true)
+                    readPermissions()
+                  })
+                  .finally(() => setAsking(false))
+              }}
+              className="rounded-md bg-neutral-100 px-3 py-1.5 text-sm font-medium text-neutral-900 disabled:opacity-50"
+            >
+              {asking ? 'Waiting for macOS...' : 'Allow Screen Recording'}
+            </button>
+          )}
+          <button
+            onClick={() => {
+              void window.lumen.openScreenRecordingSettings()
+              readPermissions()
+            }}
+            className={
+              askedScreen
+                ? 'rounded-md bg-neutral-100 px-3 py-1.5 text-sm font-medium text-neutral-900'
+                : 'rounded-md px-3 py-1.5 text-sm text-neutral-400 hover:text-neutral-200'
+            }
+          >
+            Open System Settings
+          </button>
+          <button
+            onClick={() => readPermissions()}
+            className="rounded-md px-3 py-1.5 text-sm text-neutral-400 hover:text-neutral-200"
+          >
+            Check again
+          </button>
+          <button
+            onClick={() => void window.lumen.quit()}
+            className="rounded-md px-3 py-1.5 text-sm text-neutral-400 hover:text-neutral-200"
+          >
+            Quit Lumen
+          </button>
+        </div>
       </div>
     )
   }

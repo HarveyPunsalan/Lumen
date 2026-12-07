@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 
-import type { LumenApi } from '../main/preload.cjs'
+import type { LumenApi } from './api'
 
 declare global {
   interface Window {

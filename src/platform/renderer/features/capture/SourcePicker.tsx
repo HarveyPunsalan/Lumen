@@ -9,14 +9,15 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { decodeLumenError } from '@lumen/kernel/errors'
 import type { CaptureMode, PermissionState, Region, Source } from '@lumen/modules/capture/types'
 import type { FrameCorner, FrameSettings } from '@lumen/modules/frame/types'
-import {
-  Recorder,
-  SEGMENT_TIMESLICE_MS,
-} from '@lumen/modules/capture/renderer/recorder'
+import { CameraRecorder, chunkToBase64 } from '@lumen/modules/capture/renderer/camera'
+import { MicrophoneRecorder } from '@lumen/modules/capture/renderer/microphone'
 import { RegionSelector } from './RegionSelector'
+import { WindowGrid } from './WindowGrid'
+import { CaptureSettings } from './CaptureSettings'
+import { RecordingControls } from './RecordingControls'
+import { useLivePreview } from './useLivePreview'
 
 type Status =
   | 'idle'
@@ -28,24 +29,9 @@ type Status =
   | 'error'
 
 function message(cause: unknown): string {
-  // Main-side LumenErrors arrive packed inside the flat message text, because
-  // a plain object thrown across IPC is flattened to "[object Object]".
-  if (cause instanceof Error) {
-    const decoded = decodeLumenError(cause.message)
-    return decoded ? decoded.message : cause.message
-  }
-  return String(cause)
+  return cause instanceof Error ? cause.message : String(cause)
 }
 
-/**
- * Stop waiting on a promise that never settles.
- *
- * Every hang so far looked identical from the outside: a button that says
- * "Starting..." forever. That is the worst failure mode, because it is
- * indistinguishable from a slow machine. Anything longer than this is reported
- * as an error with the underlying message, so the cause is visible instead of
- * inferred.
- */
 async function withTimeout<T>(
   work: Promise<T>,
   label: string,
@@ -84,41 +70,25 @@ const MODES: ReadonlyArray<{ mode: CaptureMode; label: string; hint: string }> =
   },
 ]
 
-/**
- * How often the window picker asks for windows while it is open.
- *
- * macOS returns a different subset on each ask, and two asks closer together
- * than this tend to return the same subset. Three extra asks, after the one at
- * mount, are enough to collect the windows Electron's three second budget
- * missed. See sources.ts.
- */
 const WINDOW_ASK_GAP_MS = 3_500
 const WINDOW_ASKS = 3
-
-/**
- * How much capture to keep after Stop.
- *
- * Stop freezes the clock immediately, but the encoded frame lags the screen by
- * a moment. Without this, the last click is visible in the file but its result
- * is not: the user clicks a file, it opens, Stop lands, and the video ends on
- * the click. One second is enough for the next repaint to be drawn and encoded.
- */
 const STOP_TAIL_MS = 1_000
 
-/** Where the narration choice is remembered between launches. */
-const NARRATION_KEY = 'lumen.narration'
-
-/** Where the Frame choice is remembered between launches. */
-const FRAME_KEY = 'lumen.frame'
-const FRAME_CORNER_KEY = 'lumen.frame.corner'
-
-/** The four corners, with the words the user reads. */
-const CORNERS: ReadonlyArray<{ corner: FrameCorner; label: string }> = [
-  { corner: 'top-left', label: 'Top left' },
-  { corner: 'top-right', label: 'Top right' },
-  { corner: 'bottom-left', label: 'Bottom left' },
-  { corner: 'bottom-right', label: 'Bottom right' },
-]
+function mergeSources(next: Source[], current: Source[]): Source[] {
+  const previous = new Map(current.map((source) => [source.id, source]))
+  const seen = new Set(next.map((source) => source.id))
+  const merged = next.map((source) => {
+    if (source.thumbnail !== '') return source
+    const thumbnail = previous.get(source.id)?.thumbnail
+    return thumbnail === undefined || thumbnail === ''
+      ? source
+      : { ...source, thumbnail }
+  })
+  for (const source of current) {
+    if (source.kind === 'window' && !seen.has(source.id)) merged.push(source)
+  }
+  return merged
+}
 
 export function SourcePicker({
   progress,
@@ -139,74 +109,67 @@ export function SourcePicker({
   const [error, setError] = useState<string | null>(null)
   const [folder, setFolder] = useState<string | null>(null)
   const [picked, setPicked] = useState<Source | null>(null)
-  /** True while the window picker is still gathering windows. */
-  const [looking, setLooking] = useState(false)
   const [region, setRegion] = useState<Region | null>(null)
+  const [preview, setPreview] = useState('')
+  const { liveFrame, watch, stop: stopPreview } = useLivePreview()
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null)
+  const cameraRecorder = useRef<CameraRecorder | null>(null)
+  const microphoneRecorder = useRef<MicrophoneRecorder | null>(null)
   const [exporting, setExporting] = useState(false)
-  /**
-   * Whether the next Session records the user's voice. Off until asked for,
-   * then remembered, because nothing should be recorded unless it was chosen.
-   */
-  const [narration, setNarration] = useState(() => localStorage.getItem(NARRATION_KEY) === 'on')
+  const [stopping, setStopping] = useState(false)
+  const stoppingRef = useRef(false)
+  const regionRequest = useRef(0)
+  const [frame, setFrame] = useState<FrameSettings>({
+    enabled: false,
+    corner: 'bottom-right',
+    background: 'sharp',
+  })
+  const [narration, setNarration] = useState(false)
 
-  // Remember the choice, so the user sets it once rather than every Session.
+  // Frame state effects
   useEffect(() => {
-    localStorage.setItem(NARRATION_KEY, narration ? 'on' : 'off')
-  }, [narration])
-  /**
-   * Whether the next Session draws the Frame, and in which corner. Off until
-   * asked for, then remembered: the camera never opens by itself. The
-   * background stays sharp until a processor is benchmarked.
-   */
-  const [frame, setFrame] = useState<FrameSettings>(() => {
     const stored = localStorage.getItem(FRAME_CORNER_KEY)
-    return {
+    setFrame({
       enabled: localStorage.getItem(FRAME_KEY) === 'on',
       corner: CORNERS.some((entry) => entry.corner === stored)
         ? (stored as FrameCorner)
         : 'bottom-right',
       background: 'sharp',
-    }
-  })
+    })
+  }, [])
 
   useEffect(() => {
     localStorage.setItem(FRAME_KEY, frame.enabled ? 'on' : 'off')
     localStorage.setItem(FRAME_CORNER_KEY, frame.corner)
-    // If Frame is turned OFF while idle or after a save, force-release any
-    // camera the recorder might still hold (e.g. from a StrictMode double-mount
-    // that leaked, or a stop path that didn't run stopCamera).
-    if (frame.enabled === false &&
-        (status === 'idle' || status === 'saved') &&
-        recorder.current !== null) {
-      console.log('[DEBUG-frame] Frame toggled off while idle/saved, forcing camera release')
-      recorder.current.dispose()
-    }
-  }, [frame, status])
-  const recorder = useRef<Recorder | null>(null)
-  // True from the moment Stop is pressed until the next Start. Drives the
-  // frozen REC badge, so the clock stops climbing during Export.
-  const [stopping, setStopping] = useState(false)
-  const stoppingRef = useRef(false)
-  // Bumped on every mode click, so a slow screen refresh cannot reopen the
-  // Region picker after the user chose another mode.
-  const regionRequest = useRef(0)
+  }, [frame])
 
-  // Stable on purpose. An inline arrow here is a new function on every render,
-  // and the capture effect in RecordingControls depends on it, so every render
-  // restarted the capture and the REC clock. Export progress re-renders
-  // continuously, which is what made the clock keep climbing after Stop and
-  // left duplicate captures running.
-  const failRecording = useCallback((cause: unknown) => {
-    setError(message(cause))
-    setStatus('error')
+  // Narration state
+  useEffect(() => {
+    const stored = localStorage.getItem(NARRATION_KEY)
+    setNarration(stored === 'on')
   }, [])
+
+  useEffect(() => {
+    localStorage.setItem(NARRATION_KEY, narration ? 'on' : 'off')
+  }, [narration])
+
+  const CORNERS: ReadonlyArray<{ corner: FrameCorner; label: string }> = [
+    { corner: 'top-left', label: 'Top left' },
+    { corner: 'top-right', label: 'Top right' },
+    { corner: 'bottom-left', label: 'Bottom left' },
+    { corner: 'bottom-right', label: 'Bottom right' },
+  ]
+
+  const NARRATION_KEY = 'lumen.narration'
+  const FRAME_KEY = 'lumen.frame'
+  const FRAME_CORNER_KEY = 'lumen.frame.corner'
 
   // Screens are reliable and arrive in one ask. Windows do not; the window
   // picker asks again while it is open. See the effect below.
   useEffect(() => {
     void window.lumen
       .listSources()
-      .then(setSources)
+      .then((next) => setSources((current) => mergeSources(next, current)))
       .catch((cause: unknown) => {
         setError(message(cause))
         setStatus('error')
@@ -221,7 +184,6 @@ export function SourcePicker({
   useEffect(() => {
     if (mode !== 'selected-window' || status !== 'idle') return
 
-    setLooking(true)
     let cancelled = false
     let asks = 0
 
@@ -229,12 +191,11 @@ export function SourcePicker({
       asks += 1
       if (asks >= WINDOW_ASKS) {
         clearInterval(timer)
-        setLooking(false)
       }
       void window.lumen
         .listSources()
         .then((next) => {
-          if (!cancelled) setSources(next)
+          if (!cancelled) setSources((current) => mergeSources(next, current))
         })
         .catch(() => {
           // The first ask reports errors. A failed refresh only means no new
@@ -245,9 +206,16 @@ export function SourcePicker({
     return () => {
       cancelled = true
       clearInterval(timer)
-      setLooking(false)
     }
   }, [mode, status])
+
+  // Leaving the Record screen must not leave a capture running.
+  useEffect(
+    () => () => {
+      stopPreview()
+    },
+    [stopPreview],
+  )
 
   // Derived, not stored: the picker only needs the two kinds separately.
   const screens = sources.filter((source) => source.kind === 'screen')
@@ -255,6 +223,7 @@ export function SourcePicker({
 
   async function chooseMode(next: CaptureMode) {
     setError(null)
+    stopPreview()
     if (next === 'region') {
       const request = regionRequest.current + 1
       regionRequest.current = request
@@ -289,6 +258,7 @@ export function SourcePicker({
   }
 
   async function start(target: Source | null) {
+    let sessionStarted = false
     try {
       stoppingRef.current = false
       setStopping(false)
@@ -297,78 +267,155 @@ export function SourcePicker({
 
       if (target === null) return
 
+      // macOS asks for the microphone the first time it is actually used.
+      // Opening it before the screen starts means a refusal is an error the
+      // user can see, not a Recording with no voice.
+      let microphoneRecorderForThisSession: MicrophoneRecorder | null = null
+      if (narration) {
+        microphoneRecorderForThisSession = new MicrophoneRecorder()
+        microphoneRecorder.current = microphoneRecorderForThisSession
+        await withTimeout(
+          microphoneRecorderForThisSession.open(),
+          'Opening the microphone',
+          30_000,
+        )
+      }
+
+      // Open the camera before the screen starts, so the permission prompt is
+      // not a silent hole at the beginning of the Recording.
+      let cameraRecorderForThisSession: CameraRecorder | null = null
+      if (frame.enabled) {
+        if (camera === 'denied' || camera === 'restricted') {
+          throw new Error(
+            'Camera access is off. Turn it on in System Settings, or turn Frame off.',
+          )
+        }
+        cameraRecorderForThisSession = new CameraRecorder()
+        cameraRecorder.current = cameraRecorderForThisSession
+        await withTimeout(
+          cameraRecorderForThisSession.open(),
+          'Opening the camera',
+          30_000,
+        )
+        setCameraStream(cameraRecorderForThisSession.preview)
+      }
+
       // The id goes first and the title second. On macOS 26 a window id can go
-      // stale between the list and the click, and main resolves the title
-      // against what it enumerated. Main still returns the Source it found, so
-      // the renderer never dictates what Electron is handed.
+      // stale between the list and the click, and the backend resolves the
+      // title against what it enumerated.
       await withTimeout(
         window.lumen.selectSource(target.id, target.name),
         'Selecting the source',
       )
 
       const session = await withTimeout(
-        window.lumen.beginSession(frame),
-        'Creating the recording folder',
+        window.lumen.beginSession(frame, region),
+        'Starting the capture',
+        20_000,
       )
+      sessionStarted = true
+
+      if (cameraRecorderForThisSession !== null) {
+        await withTimeout(
+          window.lumen.beginCamera(cameraRecorderForThisSession.fileExtension),
+          'Starting the camera',
+          10_000,
+        )
+        await cameraRecorderForThisSession.start(async (chunk) => {
+          await window.lumen.writeCameraChunk(await chunkToBase64(chunk))
+        })
+      }
+
+      if (microphoneRecorderForThisSession !== null) {
+        await withTimeout(
+          window.lumen.beginMicrophone(microphoneRecorderForThisSession.fileExtension),
+          'Starting the microphone',
+          10_000,
+        )
+        await microphoneRecorderForThisSession.start(async (chunk) => {
+          await window.lumen.writeMicrophoneChunk(await chunkToBase64(chunk))
+        })
+      }
+
       setPicked(target)
       setFolder(session.folder)
+      setPreview(session.preview)
       setStatus('recording')
     } catch (cause) {
+      cameraRecorder.current?.dispose()
+      cameraRecorder.current = null
+      setCameraStream(null)
+      microphoneRecorder.current?.dispose()
+      microphoneRecorder.current = null
+      if (sessionStarted) {
+        await window.lumen.cancelSession().catch(() => {})
+      }
       setError(message(cause))
       setStatus('error')
     }
   }
 
   const stop = useCallback(async (seconds: number) => {
-    // A ref, not state. Two fast clicks both read the same state value, so
-    // only a ref stops the second Export on the same Session.
     if (stoppingRef.current) return
     stoppingRef.current = true
-    // Freezes the REC number and stops the pulse. Export has not run yet, so
-    // this has to be set before the await below, not after it resolves.
     setStopping(true)
 
-    // The Segments become one MP4 here. The user waits for it rather than
-    // hunting for a Webm most players refuse to open.
     try {
       setExporting(true)
       onExportingChange(true)
 
-      // Close the MediaRecorder and wait for its final chunk to reach disk
-      // before main counts the bytes. Without this, a real recording could be
-      // rejected as empty because the last write landed after the check.
-      const active = recorder.current
-      if (active !== null) {
-        // Keep drawing and recording for one more second. The click that
-        // stopped the Session has already happened, but the frame that shows
-        // its result may not have reached the encoder yet.
-        await new Promise((resolve) => setTimeout(resolve, STOP_TAIL_MS))
-        recorder.current = null
-        await withTimeout(active.stop(), 'Stopping the capture', 15_000)
-      } else {
-        recorder.current = null
+      await new Promise((resolve) => setTimeout(resolve, STOP_TAIL_MS))
+
+      const activeCamera = cameraRecorder.current
+      cameraRecorder.current = null
+      if (activeCamera !== null) {
+        try {
+          await withTimeout(activeCamera.stop(), 'Closing the camera', 20_000)
+        } catch {
+          activeCamera.dispose()
+          await window.lumen.clearCamera().catch(() => {})
+        }
       }
-      await window.lumen.clearSource()
+      setCameraStream(null)
+
+      const activeMicrophone = microphoneRecorder.current
+      microphoneRecorder.current = null
+      if (activeMicrophone !== null) {
+        try {
+          await withTimeout(activeMicrophone.stop(), 'Closing the microphone', 20_000)
+        } catch {
+          activeMicrophone.dispose()
+          await window.lumen.clearMicrophone().catch(() => {})
+        }
+      }
 
       const output = await withTimeout(
         window.lumen.finishSession(seconds),
-        'Saving the MP4',
+        'Saving the recording',
         300_000,
       )
+      await window.lumen.clearSource()
       setFolder(output)
       setStatus('saved')
       onSaved()
     } catch (cause) {
+      cameraRecorder.current?.dispose()
+      cameraRecorder.current = null
+      setCameraStream(null)
+      await window.lumen.clearCamera().catch(() => {})
+      microphoneRecorder.current?.dispose()
+      microphoneRecorder.current = null
+      await window.lumen.clearMicrophone().catch(() => {})
       setError(message(cause))
       setStatus('error')
     } finally {
+      stopPreview()
       setExporting(false)
       onExportingChange(false)
     }
-  }, [onExportingChange, onSaved])
+  }, [onExportingChange, onSaved, stopPreview])
 
   if (status === 'choosing-region') {
-    // chooseMode only enters this status when a fresh Display exists.
     const screen = screens[0]
     if (screen === undefined) return null
     return (
@@ -386,16 +433,15 @@ export function SourcePicker({
   }
 
   if (status === 'cropping-window') {
-    // Guarded by the button, which only shows once a window is picked.
     if (picked === null) return null
     return (
       <RegionSelector
         target={picked}
         onCancel={() => setStatus('idle')}
         onConfirm={(pickedRegion) => {
-          // Mode stays selected-window: the Target is the Window, not a Display.
           setRegion(pickedRegion)
           setStatus('idle')
+          watch(picked.id, picked.name, pickedRegion)
         }}
       />
     )
@@ -403,20 +449,40 @@ export function SourcePicker({
 
   if (status === 'recording' && picked !== null) {
     const target = region === null ? undefined : region
+    const live = liveFrame?.id === picked.id ? liveFrame.image : ''
     return (
       <RecordingControls
         source={picked}
         region={target ?? null}
-        narration={narration}
+        preview={live === '' ? preview : live}
+        cameraStream={cameraStream}
         frame={frame}
-        recorderRef={recorder}
         folder={folder}
         exporting={exporting}
         stopping={stopping}
         progress={progress}
         onStop={stop}
-        onError={failRecording}
       />
+    )
+  }
+
+  const handleSelect = (source: Source) => {
+    setPicked(source)
+    setRegion(null)
+  }
+
+  const handleWatch = (source: Source) => {
+    watch(source.id, source.name, null)
+  }
+
+  const handleThumbnail = (source: Source, thumbnail: string) => {
+    setSources((current) =>
+      current.map((entry) =>
+        entry.id === source.id ? { ...entry, thumbnail } : entry,
+      ),
+    )
+    setPicked((current) =>
+      current?.id === source.id ? { ...current, thumbnail } : current,
     )
   }
 
@@ -459,49 +525,14 @@ export function SourcePicker({
       {mode === 'selected-window' && (
         <div className="mt-6">
           <h2 className="text-sm font-medium text-neutral-300">Pick an app</h2>
-          {windows.length === 0 ? (
-            <p className="mt-2 text-sm text-neutral-500">
-              {looking
-                ? 'Looking for windows. macOS reports them a few at a time.'
-                : 'No open windows were found.'}
-            </p>
-          ) : (
-            <ul className="mt-3 grid grid-cols-3 gap-2 md:grid-cols-4 lg:grid-cols-5">
-              {windows.map((source) => (
-                <li key={source.id}>
-                  <button
-                    onClick={() => {
-                      setPicked(source)
-                      // The old box was drawn on another Window's photo.
-                      setRegion(null)
-                    }}
-                    className={`w-full overflow-hidden rounded-md border ${
-                      picked?.id === source.id
-                        ? 'border-neutral-100'
-                        : 'border-neutral-800 hover:border-neutral-600'
-                    }`}
-                  >
-                    <span className="flex aspect-video items-center justify-center bg-black">
-                      {source.thumbnail === '' ? (
-                        <span className="text-lg text-neutral-600">
-                          {source.name.slice(0, 1).toUpperCase()}
-                        </span>
-                      ) : (
-                        <img
-                          src={source.thumbnail}
-                          alt=""
-                          className="max-h-full max-w-full object-contain"
-                        />
-                      )}
-                    </span>
-                    <span className="block truncate px-2 py-1.5 text-left text-xs text-neutral-300">
-                      {source.name}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+          <WindowGrid
+            windows={windows}
+            picked={picked}
+            liveFrame={liveFrame}
+            onSelect={handleSelect}
+            onWatch={handleWatch}
+            onThumbnail={handleThumbnail}
+          />
         </div>
       )}
 
@@ -512,83 +543,14 @@ export function SourcePicker({
         </p>
       )}
 
-      <div className="mt-6 flex flex-wrap items-center gap-4 border-t border-neutral-800 pt-4">
-        <label className="flex cursor-pointer items-center gap-2">
-          <input
-            type="checkbox"
-            checked={narration}
-            onChange={(event) => setNarration(event.currentTarget.checked)}
-            className="h-4 w-4 accent-red-600"
-          />
-          <span className="text-sm text-neutral-200">Narration</span>
-        </label>
-        {narration && microphone !== 'granted' && (
-          <span className="text-xs text-neutral-500">
-            Microphone access is off.{' '}
-            <button
-              type="button"
-              onClick={() => {
-                void window.lumen.openMicrophoneSettings()
-              }}
-              className="underline hover:text-neutral-300"
-            >
-              Open Settings
-            </button>
-          </span>
-        )}
-        <label className="flex cursor-pointer items-center gap-2">
-          <input
-            type="checkbox"
-            checked={frame.enabled}
-            onChange={(event) => {
-              // Read now, not inside the updater. React runs that function
-              // after the handler returns, when event.currentTarget is null.
-              const enabled = event.currentTarget.checked
-              setFrame((current) => ({ ...current, enabled }))
-            }}
-            className="h-4 w-4 accent-red-600"
-          />
-          <span className="text-sm text-neutral-200">Frame</span>
-        </label>
-        {frame.enabled && camera !== 'granted' && (
-          <span className="text-xs text-neutral-500">
-            Camera access is off.{' '}
-            <button
-              type="button"
-              onClick={() => {
-                void window.lumen.openCameraSettings()
-              }}
-              className="underline hover:text-neutral-300"
-            >
-              Open Settings
-            </button>
-          </span>
-        )}
-        {frame.enabled && (
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-neutral-500">Corner</span>
-            <div className="flex overflow-hidden rounded-md border border-neutral-700">
-              {CORNERS.map((entry) => (
-                <button
-                  key={entry.corner}
-                  type="button"
-                  aria-pressed={frame.corner === entry.corner}
-                  onClick={() =>
-                    setFrame((current) => ({ ...current, corner: entry.corner }))
-                  }
-                  className={`px-2 py-1 text-xs ${
-                    frame.corner === entry.corner
-                      ? 'bg-neutral-100 font-medium text-neutral-900'
-                      : 'text-neutral-300 hover:bg-neutral-800'
-                  }`}
-                >
-                  {entry.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
+      <CaptureSettings
+        narration={narration}
+        setNarration={setNarration}
+        frame={frame}
+        setFrame={setFrame}
+        microphone={microphone}
+        camera={camera}
+      />
 
       <div className="mt-4 flex items-center gap-4">
         {mode === 'selected-window' && picked !== null && (
@@ -615,169 +577,6 @@ export function SourcePicker({
           <span className="text-xs text-neutral-600">Recording {picked.name}</span>
         )}
       </div>
-    </div>
-  )
-}
-
-/** The REC badge is never optional and is never hidden. See library.md. */
-function RecordingControls({
-  source,
-  region,
-  narration,
-  frame,
-  recorderRef,
-  folder,
-  exporting,
-  stopping,
-  progress,
-  onStop,
-  onError,
-}: {
-  source: Source
-  region: Region | null
-  narration: boolean
-  frame: FrameSettings
-  recorderRef: React.RefObject<Recorder | null>
-  folder: string | null
-  exporting: boolean
-  stopping: boolean
-  progress: number
-  onStop: (seconds: number) => Promise<void>
-  onError: (cause: unknown) => void
-}) {
-  const [elapsed, setElapsed] = useState(0)
-  const [ready, setReady] = useState(false)
-  const preview = useRef<HTMLVideoElement | null>(null)
-  const clock = useRef<ReturnType<typeof setInterval> | null>(null)
-  // The capture effect talks to the latest handler through a ref instead of
-  // depending on the prop. It synchronises with a MediaRecorder, so the only
-  // things allowed to restart it are the Source and the Region.
-  const onErrorRef = useRef(onError)
-
-  useEffect(() => {
-    onErrorRef.current = onError
-  }, [onError])
-
-  useEffect(() => {
-    const recorder = new Recorder()
-    recorderRef.current = recorder
-    let stopped = false
-
-    void (async () => {
-      try {
-        const { relativePath } = await withTimeout(
-          window.lumen.nextSegmentPath(),
-          'Reserving a file name',
-        )
-        await withTimeout(
-          recorder.beginSegment(
-            region === null ? { source } : { source, region },
-            async (chunk) => {
-              if (stopped) return
-              try {
-                await window.lumen.writeChunk(relativePath, await chunk.arrayBuffer())
-              } catch (cause) {
-                // A lost chunk is a corrupt Segment. Surface it now rather than
-                // exporting a file that will not play.
-                onErrorRef.current(cause)
-              }
-            },
-            SEGMENT_TIMESLICE_MS,
-            { preview: preview.current ?? undefined, narration, frame },
-          ),
-          'Starting the capture',
-        )
-        if (stopped) return
-        // With no Region and no Frame the preview shows the raw Source. Either
-        // one routes the preview through the compositor instead, because the
-        // composed picture is what the file will contain.
-        if (
-          region === null &&
-          !frame.enabled &&
-          preview.current !== null &&
-          recorder.previewStream !== null
-        ) {
-          preview.current.srcObject = recorder.previewStream
-        }
-        setReady(true)
-      } catch (cause) {
-        if (stopped) return
-        recorder.dispose()
-        onErrorRef.current(cause)
-      }
-    })()
-
-    clock.current = setInterval(() => setElapsed((s) => s + 1), 1000)
-    return () => {
-      stopped = true
-      if (clock.current !== null) clearInterval(clock.current)
-      clock.current = null
-      recorder.dispose()
-    }
-  }, [source, region, frame, recorderRef])
-
-  // The REC clock belonged to the effect above, which only cleaned up when this
-  // screen unmounted. Unmounting waits for Export, so the timer kept counting
-  // through the whole encode and the badge looked like it was still recording.
-  // Stop clears it the moment it is pressed. The number is left alone, because
-  // it is the real length of the Recording and Export still needs it.
-  useEffect(() => {
-    if (!stopping) return
-    if (clock.current !== null) clearInterval(clock.current)
-    clock.current = null
-  }, [stopping])
-
-  return (
-    <div className="p-8">
-      <div className="flex items-center gap-3">
-        <span
-          className={`flex items-center gap-2 rounded-full px-3 py-1.5 text-sm font-medium text-white ${
-            stopping ? 'bg-neutral-700' : 'bg-red-600'
-          }`}
-        >
-          <span
-            className={`h-2 w-2 rounded-full bg-white ${stopping ? '' : 'animate-pulse'}`}
-          />
-          REC {String(Math.floor(elapsed / 60)).padStart(2, '0')}:
-          {String(elapsed % 60).padStart(2, '0')}
-        </span>
-        <button
-          onClick={() => void onStop(elapsed)}
-          disabled={exporting}
-          className="rounded-md bg-neutral-100 px-4 py-2 text-sm font-medium text-neutral-900 disabled:bg-neutral-800 disabled:text-neutral-500"
-        >
-          {exporting ? 'Saving...' : 'Stop'}
-        </button>
-        {exporting && (
-          <span className="flex items-center gap-2 text-sm text-neutral-400">
-            <span className="h-1.5 w-32 overflow-hidden rounded-full bg-neutral-800">
-              <span
-                className="block h-full bg-neutral-200"
-                style={{ width: `${Math.round(progress * 100)}%` }}
-              />
-            </span>
-            {Math.round(progress * 100)}%
-          </span>
-        )}
-        <span className="text-sm text-neutral-500">
-          {ready ? 'Capturing' : 'Starting capture...'}
-        </span>
-        <span className="text-sm text-neutral-500">
-          {region === null ? source.name : 'Region'}
-        </span>
-      </div>
-
-      <div className="mt-6 max-w-3xl overflow-hidden rounded-lg border border-neutral-800 bg-black">
-        <video
-          ref={preview}
-          autoPlay
-          muted
-          playsInline
-          className="mx-auto block max-h-[70vh] max-w-full"
-        />
-      </div>
-
-      {folder !== null && <p className="mt-4 text-xs text-neutral-600">Saving to {folder}</p>}
     </div>
   )
 }

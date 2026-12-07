@@ -6,23 +6,11 @@
  */
 
 import { useCallback, useEffect, useState } from 'react'
-import { decodeLumenError } from '@lumen/kernel/errors'
-
-export interface RecordingEntry {
-  readonly name: string
-  readonly folder: string
-  readonly startedAt: number
-  readonly sizeBytes: number
-}
+import type { RecordingEntry } from '../../api'
 
 function message(cause: unknown): string {
-  // Main-side LumenErrors arrive packed inside the flat message text, because
-  // a plain object thrown across IPC is flattened to "[object Object]".
-  if (cause instanceof Error) {
-    const decoded = decodeLumenError(cause.message)
-    return decoded ? decoded.message : cause.message
-  }
-  return String(cause)
+  // A Tauri command rejects with the plain string its Err carried.
+  return cause instanceof Error ? cause.message : String(cause)
 }
 
 function formatSize(bytes: number): string {
