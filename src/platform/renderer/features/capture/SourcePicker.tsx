@@ -74,6 +74,17 @@ const WINDOW_ASK_GAP_MS = 3_500
 const WINDOW_ASKS = 3
 const STOP_TAIL_MS = 1_000
 
+/** Where the capture choices are remembered between launches. */
+const NARRATION_KEY = 'lumen.narration'
+const FRAME_KEY = 'lumen.frame'
+const FRAME_CORNER_KEY = 'lumen.frame.corner'
+const FRAME_CORNERS: ReadonlyArray<FrameCorner> = [
+  'top-left',
+  'top-right',
+  'bottom-left',
+  'bottom-right',
+]
+
 function mergeSources(next: Source[], current: Source[]): Source[] {
   const previous = new Map(current.map((source) => [source.id, source]))
   const seen = new Set(next.map((source) => source.id))
@@ -109,6 +120,8 @@ export function SourcePicker({
   const [error, setError] = useState<string | null>(null)
   const [folder, setFolder] = useState<string | null>(null)
   const [picked, setPicked] = useState<Source | null>(null)
+  /** True while the window picker is still gathering windows. */
+  const [looking, setLooking] = useState(false)
   const [region, setRegion] = useState<Region | null>(null)
   const [preview, setPreview] = useState('')
   const { liveFrame, watch, stop: stopPreview } = useLivePreview()
@@ -119,50 +132,28 @@ export function SourcePicker({
   const [stopping, setStopping] = useState(false)
   const stoppingRef = useRef(false)
   const regionRequest = useRef(0)
-  const [frame, setFrame] = useState<FrameSettings>({
-    enabled: false,
-    corner: 'bottom-right',
-    background: 'sharp',
-  })
-  const [narration, setNarration] = useState(false)
-
-  // Frame state effects
-  useEffect(() => {
+  const [frame, setFrame] = useState<FrameSettings>(() => {
     const stored = localStorage.getItem(FRAME_CORNER_KEY)
-    setFrame({
+    return {
       enabled: localStorage.getItem(FRAME_KEY) === 'on',
-      corner: CORNERS.some((entry) => entry.corner === stored)
+      corner: FRAME_CORNERS.includes(stored as FrameCorner)
         ? (stored as FrameCorner)
         : 'bottom-right',
       background: 'sharp',
-    })
-  }, [])
+    }
+  })
+  const [narration, setNarration] = useState(
+    () => localStorage.getItem(NARRATION_KEY) === 'on',
+  )
 
   useEffect(() => {
     localStorage.setItem(FRAME_KEY, frame.enabled ? 'on' : 'off')
     localStorage.setItem(FRAME_CORNER_KEY, frame.corner)
   }, [frame])
 
-  // Narration state
-  useEffect(() => {
-    const stored = localStorage.getItem(NARRATION_KEY)
-    setNarration(stored === 'on')
-  }, [])
-
   useEffect(() => {
     localStorage.setItem(NARRATION_KEY, narration ? 'on' : 'off')
   }, [narration])
-
-  const CORNERS: ReadonlyArray<{ corner: FrameCorner; label: string }> = [
-    { corner: 'top-left', label: 'Top left' },
-    { corner: 'top-right', label: 'Top right' },
-    { corner: 'bottom-left', label: 'Bottom left' },
-    { corner: 'bottom-right', label: 'Bottom right' },
-  ]
-
-  const NARRATION_KEY = 'lumen.narration'
-  const FRAME_KEY = 'lumen.frame'
-  const FRAME_CORNER_KEY = 'lumen.frame.corner'
 
   // Screens are reliable and arrive in one ask. Windows do not; the window
   // picker asks again while it is open. See the effect below.
@@ -184,6 +175,7 @@ export function SourcePicker({
   useEffect(() => {
     if (mode !== 'selected-window' || status !== 'idle') return
 
+    setLooking(true)
     let cancelled = false
     let asks = 0
 
@@ -191,6 +183,7 @@ export function SourcePicker({
       asks += 1
       if (asks >= WINDOW_ASKS) {
         clearInterval(timer)
+        setLooking(false)
       }
       void window.lumen
         .listSources()
@@ -206,6 +199,7 @@ export function SourcePicker({
     return () => {
       cancelled = true
       clearInterval(timer)
+      setLooking(false)
     }
   }, [mode, status])
 
@@ -528,6 +522,7 @@ export function SourcePicker({
           <WindowGrid
             windows={windows}
             picked={picked}
+            looking={looking}
             liveFrame={liveFrame}
             onSelect={handleSelect}
             onWatch={handleWatch}

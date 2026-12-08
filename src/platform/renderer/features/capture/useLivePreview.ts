@@ -3,7 +3,7 @@
  * One stream at a time: a new pick stops the old one.
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Region } from '@lumen/modules/capture/types'
 
 export interface LiveFrame {
@@ -22,16 +22,19 @@ export function useLivePreview() {
     })
   }, [])
 
-  const watch = (sourceId: string, sourceName: string, region: Region | null) => {
-    liveTarget.current = sourceId
-    setLiveFrame(null)
-    void window.lumen.beginPreview(sourceId, sourceName, region).catch(() => {})
-  }
+  const watch = useCallback(
+    (sourceId: string, sourceName: string, region: Region | null) => {
+      liveTarget.current = sourceId
+      setLiveFrame(null)
+      void window.lumen.beginPreview(sourceId, sourceName, region).catch(() => {})
+    },
+    [],
+  )
 
-  const stop = () => {
+  const stop = useCallback(() => {
     liveTarget.current = null
     void window.lumen.endPreview().catch(() => {})
-  }
+  }, [])
 
   return { liveFrame, watch, stop }
 }

@@ -9,6 +9,7 @@ import type { Source } from '@lumen/modules/capture/types'
 interface WindowGridProps {
   windows: Source[]
   picked: Source | null
+  looking: boolean
   liveFrame: { id: string; image: string } | null
   onSelect: (source: Source) => void
   onWatch: (source: Source) => void
@@ -18,12 +19,17 @@ interface WindowGridProps {
 export function WindowGrid({
   windows,
   picked,
+  looking,
   liveFrame,
   onSelect,
   onWatch,
   onThumbnail,
 }: WindowGridProps) {
   const requestedThumbnails = useRef(new Set<string>())
+  // The parent recreates this handler every render, so keep the latest one in
+  // a ref; the fetch loop must not restart when an unrelated state changes.
+  const receiveThumbnail = useRef(onThumbnail)
+  receiveThumbnail.current = onThumbnail
 
   useEffect(() => {
     const pending = windows.filter(
@@ -38,16 +44,22 @@ export function WindowGrid({
         try {
           const thumbnail = await window.lumen.captureThumbnail(source.id)
           if (thumbnail === '') continue
-          onThumbnail(source, thumbnail)
+          receiveThumbnail.current(source, thumbnail)
         } catch {
           // A window that closed keeps its letter tile. That is not an error.
         }
       }
     })()
-  }, [windows, onThumbnail])
+  }, [windows])
 
   if (windows.length === 0) {
-    return <p className="mt-2 text-sm text-neutral-500">No open windows were found.</p>
+    return (
+      <p className="mt-2 text-sm text-neutral-500">
+        {looking
+          ? 'Looking for windows. macOS reports them a few at a time.'
+          : 'No open windows were found.'}
+      </p>
+    )
   }
 
   return (
