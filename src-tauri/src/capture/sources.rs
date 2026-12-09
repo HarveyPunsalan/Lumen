@@ -70,7 +70,7 @@ pub(crate) fn display_height(display: &SCDisplay) -> u32 {
 pub(crate) fn display_thumbnail(display: &SCDisplay) -> String {
     let width = display_width(display);
     let height = display_height(display);
-    let thumb_width = 640.0_f64.min(f64::from(width));
+    let thumb_width = 1280.0_f64.min(f64::from(width));
     let thumb_height = (thumb_width * f64::from(height) / f64::from(width)).max(2.0);
     let filter = match SCContentFilter::create().with_display(display).build() {
         Ok(filter) => filter,
@@ -185,7 +185,7 @@ pub(crate) fn thumbnail_for(source_id: &str) -> Result<String, String> {
 
     let window = find_window(&content, id, "").ok_or("That Window is gone.")?;
     let frame = window.frame();
-    let width = even(480.0_f64.min(frame.size.width));
+    let width = even(960.0_f64.min(frame.size.width));
     let height = even(width as f64 * frame.size.height / frame.size.width.max(1.0));
     let filter = SCContentFilter::create()
         .with_window(&window)

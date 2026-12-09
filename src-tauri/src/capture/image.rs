@@ -3,6 +3,7 @@
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use apple_cf::cg::CGContext;
 use screencapturekit::screenshot_manager::{CGImageExt, ImageFormat};
 
 use crate::util::base64;
@@ -17,11 +18,33 @@ pub(crate) fn image_data_url(image: &screencapturekit::CGImage) -> Result<String
     ));
     let path_text = path.to_string_lossy().to_string();
     image
-        .save(&path_text, ImageFormat::Jpeg(0.72))
+        .save(&path_text, ImageFormat::Jpeg(0.8))
         .map_err(|error| format!("Could not encode the still: {error}"))?;
     let bytes = fs::read(&path).map_err(|error| format!("Could not read the still: {error}"))?;
     let _ = fs::remove_file(&path);
     Ok(format!("data:image/jpeg;base64,{}", base64(&bytes)))
+}
+
+/// Shrink to at most `max_width` before encoding, for preview frames that
+/// arrive at recorder resolution.
+pub(crate) fn image_data_url_scaled(
+    image: &screencapturekit::CGImage,
+    max_width: u32,
+) -> Result<String, String> {
+    let width = image.width();
+    if max_width == 0 || width <= max_width as usize {
+        return image_data_url(image);
+    }
+    let target_width = max_width as usize;
+    let target_height =
+        ((image.height() as f64 * f64::from(max_width) / width as f64).round() as usize).max(1);
+    let context = CGContext::new_rgba8(target_width, target_height)
+        .map_err(|_| "Could not shrink the preview frame.".to_string())?;
+    context.draw_image(0.0, 0.0, target_width as f64, target_height as f64, image);
+    let snapshot = context
+        .snapshot_to_image()
+        .ok_or_else(|| "Could not shrink the preview frame.".to_string())?;
+    image_data_url(&snapshot)
 }
 
 /// macOS returns a solid black image for a window it cannot photograph, such as
