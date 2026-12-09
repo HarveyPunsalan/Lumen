@@ -40,10 +40,6 @@ pub(crate) fn image_data_url_scaled(
         ((image.height() as f64 * f64::from(max_width) / width as f64).round() as usize).max(1);
     let context = CGContext::new_rgba8(target_width, target_height)
         .map_err(|_| "Could not shrink the preview frame.".to_string())?;
-    // Bitmap contexts put the origin at the bottom-left, so flip or the frame
-    // comes out upside down.
-    context.translate(0.0, target_height as f64);
-    context.scale(1.0, -1.0);
     context.draw_image(0.0, 0.0, target_width as f64, target_height as f64, image);
     let snapshot = context
         .snapshot_to_image()
