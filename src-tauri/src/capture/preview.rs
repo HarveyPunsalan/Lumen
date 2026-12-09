@@ -1,17 +1,41 @@
-//! The small live stream behind the Window card the user clicked.
+//! The small live stream behind the picked Source. Before a recording it is
+//! its own stream; during one it rides the recorder's stream, so the Display
+//! is captured only once.
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use screencapturekit::prelude::*;
 use tauri::{Emitter, State};
 
-use crate::capture::image::image_data_url;
+use crate::capture::image::image_data_url_scaled;
 use crate::capture::target::resolve;
 use crate::model::Region;
 use crate::state::{lock, AppState, PreviewStream};
-use crate::util::even;
+use crate::util::{even, now_millis};
 
 pub(crate) struct PreviewHandler {
-    pub(crate) app: tauri::AppHandle,
-    pub(crate) source_id: String,
+    app: tauri::AppHandle,
+    source_id: String,
+    max_width: u32,
+    min_interval_ms: u64,
+    last_sent: AtomicU64,
+}
+
+impl PreviewHandler {
+    pub(crate) fn new(
+        app: tauri::AppHandle,
+        source_id: String,
+        max_width: u32,
+        min_interval_ms: u64,
+    ) -> Self {
+        Self {
+            app,
+            source_id,
+            max_width,
+            min_interval_ms,
+            last_sent: AtomicU64::new(0),
+        }
+    }
 }
 
 impl SCStreamOutputTrait for PreviewHandler {
@@ -19,10 +43,19 @@ impl SCStreamOutputTrait for PreviewHandler {
         if of_type != SCStreamOutputType::Screen {
             return;
         }
+        // On the recorder stream every frame arrives here. Throttle before
+        // touching the image so the preview cannot slow the recording.
+        if self.min_interval_ms > 0 {
+            let now = now_millis();
+            if now.saturating_sub(self.last_sent.load(Ordering::Relaxed)) < self.min_interval_ms {
+                return;
+            }
+            self.last_sent.store(now, Ordering::Relaxed);
+        }
         let Ok(image) = sample.cg_image() else {
             return;
         };
-        let Ok(frame) = image_data_url(&image) else {
+        let Ok(frame) = image_data_url_scaled(&image, self.max_width) else {
             return;
         };
         let _ = self.app.emit(
@@ -66,10 +99,7 @@ pub(crate) async fn begin_preview(
         .map_err(|error| format!("Could not start the preview: {error}"))?;
     stream
         .add_output_handler(
-            PreviewHandler {
-                app,
-                source_id: source_id.clone(),
-            },
+            PreviewHandler::new(app, source_id.clone(), 960, 0),
             SCStreamOutputType::Screen,
         )
         .map_err(|error| format!("Could not watch the preview: {error}"))?;
