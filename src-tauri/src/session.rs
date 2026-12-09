@@ -113,12 +113,14 @@ pub(crate) async fn begin_session(
         .add_recording_output(&recording)
         .map_err(|error| format!("Could not attach the recorder: {error}"))?;
 
-    // The live picture during recording rides this same stream. A second
-    // capture of the same Display dropped recorder frames, and a preview
-    // failure must not cost the recording, so attaching is best-effort.
-    let _ = stream.add_output_handler(
+    // The live picture during recording rides this same stream, but on its own
+    // queue: preview encoding must never stall the recorder. Attaching is
+    // best-effort, so a preview failure cannot cost the recording.
+    let preview_queue = DispatchQueue::new("cloud.lumen.preview", DispatchQoS::Utility);
+    let _ = stream.add_output_handler_with_queue(
         PreviewHandler::new(app.clone(), selected.id.clone(), 960, 100),
         SCStreamOutputType::Screen,
+        Some(&preview_queue),
     );
 
     // One capture from here on: the standalone preview stream has done its job.
