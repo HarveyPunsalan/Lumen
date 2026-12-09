@@ -17,7 +17,7 @@ pub(crate) fn image_data_url(image: &screencapturekit::CGImage) -> Result<String
     ));
     let path_text = path.to_string_lossy().to_string();
     image
-        .save(&path_text, ImageFormat::Jpeg(0.72))
+        .save(&path_text, ImageFormat::Jpeg(0.8))
         .map_err(|error| format!("Could not encode the still: {error}"))?;
     let bytes = fs::read(&path).map_err(|error| format!("Could not read the still: {error}"))?;
     let _ = fs::remove_file(&path);

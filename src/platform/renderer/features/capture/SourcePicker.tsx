@@ -245,10 +245,15 @@ export function SourcePicker({
 
     regionRequest.current += 1
     setMode(next)
-    setPicked(next === 'whole-screen' ? (screens[0] ?? null) : null)
+    const nextPicked = next === 'whole-screen' ? (screens[0] ?? null) : null
+    setPicked(nextPicked)
     // A Region belongs to one Target, so it never follows the user to another.
     setRegion(null)
     setStatus('idle')
+    // The picked Display can go live too, same as a Window tile. Without this
+    // the recording screen only ever has the still taken when the Session
+    // started.
+    if (nextPicked !== null) watch(nextPicked.id, nextPicked.name, null)
   }
 
   async function start(target: Source | null) {
@@ -421,6 +426,8 @@ export function SourcePicker({
           setMode('region')
           setPicked(screen)
           setStatus('idle')
+          // The box is settled, so the preview can be live and already cropped.
+          watch(screen.id, screen.name, pickedRegion)
         }}
       />
     )
