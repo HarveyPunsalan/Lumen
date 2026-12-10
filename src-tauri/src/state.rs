@@ -35,10 +35,16 @@ pub(crate) struct MicrophoneClip {
     pub(crate) path: PathBuf,
 }
 
-/// One small stream that feeds the live picture in the picker. It is separate
-/// from the recorder, so a preview failure can never touch the MP4.
+/// The small stream behind the picked Source before a recording. The recorder
+/// is the only capture that runs during a Session.
 pub(crate) struct PreviewStream {
     pub(crate) stream: SCStream,
+}
+
+impl PreviewStream {
+    pub(crate) fn stop(&self) {
+        let _ = self.stream.stop_capture();
+    }
 }
 
 pub(crate) struct AppState {

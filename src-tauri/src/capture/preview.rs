@@ -75,7 +75,7 @@ pub(crate) async fn begin_preview(
 ) -> Result<(), String> {
     let mut preview = lock(&state.preview, "preview")?;
     if let Some(previous) = preview.take() {
-        let _ = previous.stream.stop_capture();
+        previous.stop();
     }
 
     let target = resolve(&source_id, &source_name, region)?;
@@ -114,7 +114,7 @@ pub(crate) async fn begin_preview(
 #[tauri::command]
 pub(crate) fn end_preview(state: State<'_, AppState>) -> Result<(), String> {
     if let Some(preview) = lock(&state.preview, "preview")?.take() {
-        let _ = preview.stream.stop_capture();
+        preview.stop();
     }
     Ok(())
 }

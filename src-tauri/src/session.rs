@@ -13,7 +13,6 @@ use screencapturekit::screenshot_manager::SCScreenshotManager;
 use tauri::{Emitter, Manager, State};
 
 use crate::capture::image::image_data_url;
-use crate::capture::preview::PreviewHandler;
 use crate::capture::target::resolve;
 use crate::export::finish_media;
 use crate::model::{FrameSettings, Region, SessionMeta, SessionStarted};
@@ -107,25 +106,15 @@ pub(crate) async fn begin_session(
     let recording = SCRecordingOutput::new(&recording_config)
         .ok_or_else(|| "macOS refused to create the recording output.".to_string())?;
 
-    let mut stream = SCStream::new(&target.filter, &config)
+    let stream = SCStream::new(&target.filter, &config)
         .map_err(|error| format!("Could not start the capture stream: {error}"))?;
     stream
         .add_recording_output(&recording)
         .map_err(|error| format!("Could not attach the recorder: {error}"))?;
 
-    // The live picture during recording rides this same stream, but on its own
-    // queue: preview encoding must never stall the recorder. Attaching is
-    // best-effort, so a preview failure cannot cost the recording.
-    let preview_queue = DispatchQueue::new("cloud.lumen.preview", DispatchQoS::Utility);
-    let _ = stream.add_output_handler_with_queue(
-        PreviewHandler::new(app.clone(), selected.id.clone(), 960, 100),
-        SCStreamOutputType::Screen,
-        Some(&preview_queue),
-    );
-
     // One capture from here on: the standalone preview stream has done its job.
     if let Some(previous) = lock(&state.preview, "preview")?.take() {
-        let _ = previous.stream.stop_capture();
+        previous.stop();
     }
 
     stream
@@ -293,7 +282,7 @@ pub(crate) async fn finish_session(
         .take()
         .ok_or_else(|| "No recording is in progress.".to_string())?;
     if let Some(preview) = lock(&state.preview, "preview")?.take() {
-        let _ = preview.stream.stop_capture();
+        preview.stop();
     }
     let camera = lock(&state.camera, "camera")?.take();
     let microphone = lock(&state.microphone, "microphone")?.take();
@@ -316,7 +305,7 @@ pub(crate) async fn finish_session(
 #[tauri::command]
 pub(crate) async fn cancel_session(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     if let Some(preview) = lock(&state.preview, "preview")?.take() {
-        let _ = preview.stream.stop_capture();
+        preview.stop();
     }
     if let Some(session) = lock(&state.session, "recording")?.take() {
         let _ = session.stream.remove_recording_output(&session.recording);

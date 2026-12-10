@@ -70,10 +70,21 @@ pub(crate) fn resolve(
         None => (base_width_points, base_height_points, None),
     };
 
+    // A scaled display mode reports more backing pixels than the panel has:
+    // 1680x1050 points at 2x is 3360x2100 on a 2560x1600 screen. The extra
+    // pixels cost the encoder 42% more work for detail the panel cannot show.
+    const MAX_WIDTH: f64 = 2560.0;
+    let mut width = source_width * scale;
+    let mut height = source_height * scale;
+    if width > MAX_WIDTH {
+        height *= MAX_WIDTH / width;
+        width = MAX_WIDTH;
+    }
+
     Ok(CaptureTarget {
         filter,
-        record_width: even(source_width * scale),
-        record_height: even(source_height * scale),
+        record_width: even(width),
+        record_height: even(height),
         source_rect,
     })
 }
