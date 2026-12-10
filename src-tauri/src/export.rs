@@ -24,9 +24,10 @@ pub(crate) fn nonempty(path: &Path) -> bool {
     fs::metadata(path).map(|size| size.len() > 0).unwrap_or(false)
 }
 
-/// Draws the Frame and joins narration onto the finished recording. This is
-/// the only step that runs ffmpeg. A failure leaves the screen recording as it
-/// was, so neither an overlay nor a microphone can lose a Session.
+/// Draws the Frame and joins narration onto the finished recording, then
+/// writes a constant 30fps timeline. This is the only step that runs ffmpeg.
+/// A failure leaves the screen recording as it was, so neither an overlay nor
+/// a microphone can lose a Session.
 pub(crate) fn finish_media(
     app: &tauri::AppHandle,
     session: &NativeSession,
@@ -35,18 +36,9 @@ pub(crate) fn finish_media(
 ) -> Result<(), String> {
     let camera_ready = camera.filter(|clip| nonempty(&clip.path));
     let microphone_ready = microphone.filter(|clip| nonempty(&clip.path));
-    if camera_ready.is_none() && microphone_ready.is_none() {
-        if let Some(clip) = camera {
-            let _ = fs::remove_file(&clip.path);
-        }
-        if let Some(clip) = microphone {
-            let _ = fs::remove_file(&clip.path);
-        }
-        return Ok(());
-    }
 
     let binary = ffmpeg_path(app).ok_or_else(|| {
-        "ffmpeg is missing, so the Frame and narration could not be added.".to_string()
+        "ffmpeg is missing, so the recording could not be finished.".to_string()
     })?;
     let framed = session.folder.join("recording.media.mp4");
 
@@ -114,6 +106,11 @@ pub(crate) fn finish_media(
     } else {
         args.push("-map".into());
         args.push("0:v".into());
+        // ScreenCaptureKit writes variable timestamps (33, 50, 83, 133ms).
+        // Players step on that; a constant timeline plays the same frames with
+        // a steady cadence.
+        args.push("-vf".into());
+        args.push("fps=30".into());
     }
     if let Some(index) = microphone_input {
         args.push("-map".into());
@@ -136,7 +133,29 @@ pub(crate) fn finish_media(
     };
 
     let done = if camera_input.is_some() {
-        attempt(&["-c:v", "h264_videotoolbox", "-b:v", "8M", "-pix_fmt", "yuv420p"])
+        attempt(&[
+            "-r",
+            "30",
+            "-c:v",
+            "h264_videotoolbox",
+            "-b:v",
+            "16M",
+            "-pix_fmt",
+            "yuv420p",
+        ]) || attempt(&[
+            "-r",
+            "30",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+    } else {
+        attempt(&["-c:v", "h264_videotoolbox", "-b:v", "16M", "-pix_fmt", "yuv420p"])
             || attempt(&[
                 "-c:v",
                 "libx264",
@@ -147,8 +166,6 @@ pub(crate) fn finish_media(
                 "-pix_fmt",
                 "yuv420p",
             ])
-    } else {
-        attempt(&["-c:v", "copy"])
     };
     if !done {
         let _ = fs::remove_file(&framed);

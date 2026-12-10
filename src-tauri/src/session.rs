@@ -2,8 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use screencapturekit::prelude::*;
 use screencapturekit::recording_output::{
@@ -14,14 +13,11 @@ use screencapturekit::screenshot_manager::SCScreenshotManager;
 use tauri::{Emitter, Manager, State};
 
 use crate::capture::image::image_data_url;
-use crate::capture::preview::start_stills;
 use crate::capture::target::resolve;
 use crate::export::finish_media;
 use crate::model::{FrameSettings, Region, SessionMeta, SessionStarted};
 use crate::permissions::{set_window_sharing, SharingGuard};
-use crate::state::{
-    lock, AppState, CameraClip, MicrophoneClip, NativeSession, PreviewStream, SelectedSource,
-};
+use crate::state::{lock, AppState, CameraClip, MicrophoneClip, NativeSession, SelectedSource};
 use crate::util::{base64_decode, even, now_millis};
 
 static SESSION_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -124,14 +120,6 @@ pub(crate) async fn begin_session(
     stream
         .start_capture()
         .map_err(|error| format!("macOS refused to start recording: {error}"))?;
-
-    // The recorder's stream carries exactly one output from here on. The live
-    // picture is repeated stills instead, so no preview work sits between
-    // ScreenCaptureKit and the MP4, and a preview failure cannot cost the
-    // recording.
-    let halt = Arc::new(AtomicBool::new(false));
-    *lock(&state.preview, "preview")? = Some(PreviewStream::Stills(halt.clone()));
-    start_stills(app.clone(), target, selected.id.clone(), halt);
 
     let session = NativeSession {
         id,
