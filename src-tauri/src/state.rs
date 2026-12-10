@@ -1,7 +1,8 @@
 //! Lumen's runtime state. Data only; behaviour lives in the feature modules.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use screencapturekit::prelude::*;
 use screencapturekit::recording_output::SCRecordingOutput;
@@ -35,10 +36,23 @@ pub(crate) struct MicrophoneClip {
     pub(crate) path: PathBuf,
 }
 
-/// One small stream that feeds the live picture in the picker. It is separate
-/// from the recorder, so a preview failure can never touch the MP4.
-pub(crate) struct PreviewStream {
-    pub(crate) stream: SCStream,
+/// The live picture. Before a recording it is its own small stream; during one
+/// it is repeated one-shot stills, so the recorder's stream keeps a single
+/// output and ScreenCaptureKit never has to feed a second consumer.
+pub(crate) enum PreviewStream {
+    Stream(SCStream),
+    Stills(Arc<AtomicBool>),
+}
+
+impl PreviewStream {
+    pub(crate) fn stop(&self) {
+        match self {
+            Self::Stream(stream) => {
+                let _ = stream.stop_capture();
+            }
+            Self::Stills(halt) => halt.store(true, Ordering::Relaxed),
+        }
+    }
 }
 
 pub(crate) struct AppState {

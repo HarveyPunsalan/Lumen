@@ -2,7 +2,8 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 
 use screencapturekit::prelude::*;
 use screencapturekit::recording_output::{
@@ -13,12 +14,14 @@ use screencapturekit::screenshot_manager::SCScreenshotManager;
 use tauri::{Emitter, Manager, State};
 
 use crate::capture::image::image_data_url;
-use crate::capture::preview::PreviewHandler;
+use crate::capture::preview::start_stills;
 use crate::capture::target::resolve;
 use crate::export::finish_media;
 use crate::model::{FrameSettings, Region, SessionMeta, SessionStarted};
 use crate::permissions::{set_window_sharing, SharingGuard};
-use crate::state::{lock, AppState, CameraClip, MicrophoneClip, NativeSession, SelectedSource};
+use crate::state::{
+    lock, AppState, CameraClip, MicrophoneClip, NativeSession, PreviewStream, SelectedSource,
+};
 use crate::util::{base64_decode, even, now_millis};
 
 static SESSION_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -107,30 +110,28 @@ pub(crate) async fn begin_session(
     let recording = SCRecordingOutput::new(&recording_config)
         .ok_or_else(|| "macOS refused to create the recording output.".to_string())?;
 
-    let mut stream = SCStream::new(&target.filter, &config)
+    let stream = SCStream::new(&target.filter, &config)
         .map_err(|error| format!("Could not start the capture stream: {error}"))?;
     stream
         .add_recording_output(&recording)
         .map_err(|error| format!("Could not attach the recorder: {error}"))?;
 
-    // The live picture during recording rides this same stream, but on its own
-    // queue: preview encoding must never stall the recorder. Attaching is
-    // best-effort, so a preview failure cannot cost the recording.
-    let preview_queue = DispatchQueue::new("cloud.lumen.preview", DispatchQoS::Utility);
-    let _ = stream.add_output_handler_with_queue(
-        PreviewHandler::new(app.clone(), selected.id.clone(), 960, 100),
-        SCStreamOutputType::Screen,
-        Some(&preview_queue),
-    );
-
     // One capture from here on: the standalone preview stream has done its job.
     if let Some(previous) = lock(&state.preview, "preview")?.take() {
-        let _ = previous.stream.stop_capture();
+        previous.stop();
     }
 
     stream
         .start_capture()
         .map_err(|error| format!("macOS refused to start recording: {error}"))?;
+
+    // The recorder's stream carries exactly one output from here on. The live
+    // picture is repeated stills instead, so no preview work sits between
+    // ScreenCaptureKit and the MP4, and a preview failure cannot cost the
+    // recording.
+    let halt = Arc::new(AtomicBool::new(false));
+    *lock(&state.preview, "preview")? = Some(PreviewStream::Stills(halt.clone()));
+    start_stills(app.clone(), target, selected.id.clone(), halt);
 
     let session = NativeSession {
         id,
@@ -293,7 +294,7 @@ pub(crate) async fn finish_session(
         .take()
         .ok_or_else(|| "No recording is in progress.".to_string())?;
     if let Some(preview) = lock(&state.preview, "preview")?.take() {
-        let _ = preview.stream.stop_capture();
+        preview.stop();
     }
     let camera = lock(&state.camera, "camera")?.take();
     let microphone = lock(&state.microphone, "microphone")?.take();
@@ -316,7 +317,7 @@ pub(crate) async fn finish_session(
 #[tauri::command]
 pub(crate) async fn cancel_session(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     if let Some(preview) = lock(&state.preview, "preview")?.take() {
-        let _ = preview.stream.stop_capture();
+        preview.stop();
     }
     if let Some(session) = lock(&state.session, "recording")?.take() {
         let _ = session.stream.remove_recording_output(&session.recording);

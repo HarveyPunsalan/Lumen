@@ -51,7 +51,7 @@ fn run() {
                         if let Some(preview) =
                             state.preview.lock().ok().and_then(|mut guard| guard.take())
                         {
-                            let _ = preview.stream.stop_capture();
+                            preview.stop();
                         }
                         let camera = state.camera.lock().ok().and_then(|mut guard| guard.take());
                         let microphone = state

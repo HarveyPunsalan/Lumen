@@ -2,13 +2,15 @@
 //! its own stream; during one it rides the recorder's stream, so the Display
 //! is captured only once.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 
 use screencapturekit::prelude::*;
+use screencapturekit::screenshot_manager::SCScreenshotManager;
 use tauri::{Emitter, State};
 
-use crate::capture::image::image_data_url_scaled;
-use crate::capture::target::resolve;
+use crate::capture::image::{image_data_url, image_data_url_scaled};
+use crate::capture::target::{resolve, CaptureTarget};
 use crate::model::Region;
 use crate::state::{lock, AppState, PreviewStream};
 use crate::util::{even, now_millis};
@@ -75,7 +77,7 @@ pub(crate) async fn begin_preview(
 ) -> Result<(), String> {
     let mut preview = lock(&state.preview, "preview")?;
     if let Some(previous) = preview.take() {
-        let _ = previous.stream.stop_capture();
+        previous.stop();
     }
 
     let target = resolve(&source_id, &source_name, region)?;
@@ -107,14 +109,55 @@ pub(crate) async fn begin_preview(
         .start_capture()
         .map_err(|error| format!("Could not start the preview: {error}"))?;
 
-    *preview = Some(PreviewStream { stream });
+    *preview = Some(PreviewStream::Stream(stream));
     Ok(())
 }
 
 #[tauri::command]
 pub(crate) fn end_preview(state: State<'_, AppState>) -> Result<(), String> {
     if let Some(preview) = lock(&state.preview, "preview")?.take() {
-        let _ = preview.stream.stop_capture();
+        preview.stop();
     }
     Ok(())
+}
+
+/// The live picture during a recording. The recorder's stream carries exactly
+/// one output; the preview is repeated one-shot stills sized for the panel, so
+/// no preview work sits between ScreenCaptureKit and the MP4.
+pub(crate) fn start_stills(
+    app: tauri::AppHandle,
+    target: CaptureTarget,
+    source_id: String,
+    halt: Arc<AtomicBool>,
+) {
+    let width = 640.0_f64.min(f64::from(target.record_width));
+    let height = (width * f64::from(target.record_height)
+        / f64::from(target.record_width).max(1.0))
+    .max(2.0);
+    let mut config = SCStreamConfiguration::new()
+        .with_width(even(width))
+        .with_height(even(height));
+    if let Some(rect) = target.source_rect {
+        config = config.with_source_rect(rect);
+    }
+
+    std::thread::spawn(move || {
+        let budget = std::time::Duration::from_millis(125);
+        while !halt.load(Ordering::Relaxed) {
+            let started = std::time::Instant::now();
+            if let Ok(image) = SCScreenshotManager::capture_image(&target.filter, &config) {
+                if let Ok(frame) = image_data_url(&image) {
+                    let _ = app.emit(
+                        "preview:frame",
+                        serde_json::json!({ "id": source_id, "image": frame }),
+                    );
+                }
+            }
+            // Pad the rest of the frame budget, so a slow shot cannot build a
+            // backlog of stale pictures.
+            if let Some(rest) = budget.checked_sub(started.elapsed()) {
+                std::thread::sleep(rest);
+            }
+        }
+    });
 }
