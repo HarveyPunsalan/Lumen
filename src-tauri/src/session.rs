@@ -13,6 +13,7 @@ use screencapturekit::screenshot_manager::SCScreenshotManager;
 use tauri::{Emitter, Manager, State};
 
 use crate::capture::image::image_data_url;
+use crate::capture::preview::PreviewHandler;
 use crate::capture::target::resolve;
 use crate::export::finish_media;
 use crate::model::{FrameSettings, Region, SessionMeta, SessionStarted};
@@ -106,7 +107,7 @@ pub(crate) async fn begin_session(
     let recording = SCRecordingOutput::new(&recording_config)
         .ok_or_else(|| "macOS refused to create the recording output.".to_string())?;
 
-    let stream = SCStream::new(&target.filter, &config)
+    let mut stream = SCStream::new(&target.filter, &config)
         .map_err(|error| format!("Could not start the capture stream: {error}"))?;
     stream
         .add_recording_output(&recording)
@@ -116,6 +117,18 @@ pub(crate) async fn begin_session(
     if let Some(previous) = lock(&state.preview, "preview")?.take() {
         previous.stop();
     }
+
+    // The live picture rides this same stream, so the Display is still
+    // captured once. The handler stops at the clock on most frames, touches
+    // only 10 a second, and runs on its own utility queue, so preview work
+    // never sits on the recorder's path. Best-effort: a preview failure
+    // cannot cost the recording.
+    let preview_queue = DispatchQueue::new("cloud.lumen.preview", DispatchQoS::Utility);
+    let _ = stream.add_output_handler_with_queue(
+        PreviewHandler::new(app.clone(), selected.id.clone(), 640, 100),
+        SCStreamOutputType::Screen,
+        Some(&preview_queue),
+    );
 
     stream
         .start_capture()
