@@ -1,9 +1,10 @@
 //! The one ffmpeg pass: Frame and narration onto the native MP4.
 
 use std::fs;
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use crate::state::{CameraClip, MicrophoneClip, NativeSession};
 
@@ -33,6 +34,7 @@ pub(crate) fn finish_media(
     session: &NativeSession,
     camera: Option<&CameraClip>,
     microphone: Option<&MicrophoneClip>,
+    duration_seconds: u64,
 ) -> Result<(), String> {
     let camera_ready = camera.filter(|clip| nonempty(&clip.path));
     let microphone_ready = microphone.filter(|clip| nonempty(&clip.path));
@@ -42,7 +44,13 @@ pub(crate) fn finish_media(
     })?;
     let framed = session.folder.join("recording.media.mp4");
 
-    let mut args: Vec<std::ffi::OsString> = vec!["-y".into(), "-i".into()];
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "-y".into(),
+        "-progress".into(),
+        "pipe:1".into(),
+        "-nostats".into(),
+        "-i".into(),
+    ];
     args.push(session.output.clone().into_os_string());
     let mut next_input = 1u32;
     let camera_input = camera_ready.map(|clip| {
@@ -124,12 +132,40 @@ pub(crate) fn finish_media(
     args.push("-movflags".into());
     args.push("+faststart".into());
 
-    let attempt = |codec: &[&str]| -> bool {
+    // ffmpeg reports its position on stdout as it encodes. Map that onto the
+    // save bar from 10% at the start of the pass to 95% at the last frame;
+    // only a finished rename earns 100%.
+    let duration = duration_seconds.max(1) as f64;
+    let mut shown = 0.1_f64;
+    let mut attempt = |codec: &[&str]| -> bool {
         let mut command = std::process::Command::new(&binary);
         command.args(&args);
         command.args(codec);
         command.arg(&framed);
-        command.status().map(|status| status.success()).unwrap_or(false)
+        let Ok(mut child) = command.stdout(std::process::Stdio::piped()).spawn() else {
+            return false;
+        };
+        if let Some(stdout) = child.stdout.take() {
+            for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+                let Some(value) = line.strip_prefix("out_time_us=") else {
+                    continue;
+                };
+                let seconds = value
+                    .trim()
+                    .parse::<f64>()
+                    .map(|micros| (micros / 1_000_000.0).max(0.0))
+                    .unwrap_or(0.0);
+                let fraction: f64 = (0.1 + 0.85 * (seconds / duration).min(1.0)).min(0.95);
+                if fraction > shown {
+                    shown = fraction;
+                    let _ = app.emit(
+                        "export:progress",
+                        serde_json::json!({ "fraction": fraction }),
+                    );
+                }
+            }
+        }
+        child.wait().map(|status| status.success()).unwrap_or(false)
     };
 
     let done = if camera_input.is_some() {
@@ -169,7 +205,7 @@ pub(crate) fn finish_media(
     };
     if !done {
         let _ = fs::remove_file(&framed);
-        return Err("ffmpeg could not add the Frame or narration.".to_string());
+        return Err("ffmpeg could not finish the recording.".to_string());
     }
     fs::rename(&framed, &session.output)
         .map_err(|error| format!("Could not publish the final recording: {error}"))?;

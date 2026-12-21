@@ -13,6 +13,7 @@ use screencapturekit::screenshot_manager::SCScreenshotManager;
 use tauri::{Emitter, Manager, State};
 
 use crate::capture::image::image_data_url;
+use crate::capture::preview::PreviewHandler;
 use crate::capture::target::resolve;
 use crate::export::finish_media;
 use crate::model::{FrameSettings, Region, SessionMeta, SessionStarted};
@@ -106,7 +107,7 @@ pub(crate) async fn begin_session(
     let recording = SCRecordingOutput::new(&recording_config)
         .ok_or_else(|| "macOS refused to create the recording output.".to_string())?;
 
-    let stream = SCStream::new(&target.filter, &config)
+    let mut stream = SCStream::new(&target.filter, &config)
         .map_err(|error| format!("Could not start the capture stream: {error}"))?;
     stream
         .add_recording_output(&recording)
@@ -116,6 +117,18 @@ pub(crate) async fn begin_session(
     if let Some(previous) = lock(&state.preview, "preview")?.take() {
         previous.stop();
     }
+
+    // The live picture rides this same stream, so the Display is still
+    // captured once. The handler stops at the clock on most frames, touches
+    // only 10 a second, and runs on its own utility queue, so preview work
+    // never sits on the recorder's path. Best-effort: a preview failure
+    // cannot cost the recording.
+    let preview_queue = DispatchQueue::new("cloud.lumen.preview", DispatchQoS::Utility);
+    let _ = stream.add_output_handler_with_queue(
+        PreviewHandler::new(app.clone(), selected.id.clone(), 640, 100),
+        SCStreamOutputType::Screen,
+        Some(&preview_queue),
+    );
 
     stream
         .start_capture()
@@ -256,7 +269,13 @@ pub(crate) fn stop_native(
 
     match app {
         Some(app) => {
-            let _ = finish_media(app, &session, camera.as_ref(), microphone.as_ref());
+            let _ = finish_media(
+                app,
+                &session,
+                camera.as_ref(),
+                microphone.as_ref(),
+                duration_seconds,
+            );
         }
         None => {
             if let Some(clip) = camera {
@@ -287,8 +306,8 @@ pub(crate) async fn finish_session(
     let camera = lock(&state.camera, "camera")?.take();
     let microphone = lock(&state.microphone, "microphone")?.take();
 
-    // The native write is quick; the Frame and narration join is the slow
-    // part. Two honest steps are enough for the bar the renderer draws.
+    // 10% as the native recorder closes. finish_media reports the encode as it
+    // runs, and 100% waits for the finished file to be in place.
     let _ = app.emit("export:progress", serde_json::json!({ "fraction": 0.1 }));
     let stopped = stop_native(Some(&app), session, duration_seconds, camera, microphone);
     let _ = app.emit("export:progress", serde_json::json!({ "fraction": 1.0 }));
