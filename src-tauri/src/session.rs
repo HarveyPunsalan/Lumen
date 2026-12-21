@@ -256,7 +256,13 @@ pub(crate) fn stop_native(
 
     match app {
         Some(app) => {
-            let _ = finish_media(app, &session, camera.as_ref(), microphone.as_ref());
+            let _ = finish_media(
+                app,
+                &session,
+                camera.as_ref(),
+                microphone.as_ref(),
+                duration_seconds,
+            );
         }
         None => {
             if let Some(clip) = camera {
@@ -287,8 +293,8 @@ pub(crate) async fn finish_session(
     let camera = lock(&state.camera, "camera")?.take();
     let microphone = lock(&state.microphone, "microphone")?.take();
 
-    // The native write is quick; the Frame and narration join is the slow
-    // part. Two honest steps are enough for the bar the renderer draws.
+    // 10% as the native recorder closes. finish_media reports the encode as it
+    // runs, and 100% waits for the finished file to be in place.
     let _ = app.emit("export:progress", serde_json::json!({ "fraction": 0.1 }));
     let stopped = stop_native(Some(&app), session, duration_seconds, camera, microphone);
     let _ = app.emit("export:progress", serde_json::json!({ "fraction": 1.0 }));

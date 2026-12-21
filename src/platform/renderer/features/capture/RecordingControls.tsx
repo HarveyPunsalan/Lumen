@@ -93,21 +93,28 @@ export function RecordingControls({
         {preview === '' ? (
           <p className="p-8 text-sm text-neutral-500">Capturing {source.name}</p>
         ) : (
-          <div className="relative mx-auto block w-fit">
-            <img
-              src={preview}
-              alt=""
-              className="block max-h-[70vh] max-w-full"
-            />
-            {cameraStream !== null && frame.enabled && (
-              <FramePreview
-                stream={cameraStream}
-                frame={frame}
-                source={source}
-                region={region}
-              />
+          <>
+            {!exporting && (
+              <p className="border-b border-neutral-800 px-4 py-2 text-xs text-neutral-500">
+                Preview is paused while recording. The video is still being captured.
+              </p>
             )}
-          </div>
+            <div className="relative mx-auto block w-fit">
+              <img
+                src={preview}
+                alt=""
+                className="block max-h-[70vh] max-w-full"
+              />
+              {cameraStream !== null && frame.enabled && (
+                <FramePreview
+                  stream={cameraStream}
+                  frame={frame}
+                  source={source}
+                  region={region}
+                />
+              )}
+            </div>
+          </>
         )}
       </div>
 

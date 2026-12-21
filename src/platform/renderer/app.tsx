@@ -33,6 +33,11 @@ export function App() {
     setLibraryVersion((version) => version + 1)
   }, [])
 
+  const markExporting = useCallback((active: boolean) => {
+    setExporting(active)
+    if (active) setExportProgress(0)
+  }, [])
+
   useEffect(readPermissions, [readPermissions])
   // Microphone access is granted in System Settings while the app is open, and
   // focus is the only signal that the user has come back from it.
@@ -156,7 +161,7 @@ export function App() {
           progress={exportProgress}
           microphone={permissions.microphone}
           camera={permissions.camera}
-          onExportingChange={setExporting}
+          onExportingChange={markExporting}
           onSaved={markSaved}
         />
       </div>
